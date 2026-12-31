@@ -26,9 +26,9 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-//go:embed all:frontend/dist
+//go:embed all:dist
 var embedded embed.FS
-var assets, _ = fs.Sub(embedded, "frontend/dist")
+var assets, _ = fs.Sub(embedded, "dist")
 
 const (
 	appName   = "AirToss"

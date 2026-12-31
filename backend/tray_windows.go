@@ -10,7 +10,7 @@ import (
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-//go:embed build/airtoss.ico
+//go:embed resources/airtoss.ico
 var trayIcon []byte
 
 type systemTray struct {

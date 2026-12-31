@@ -19,10 +19,11 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\build.ps1
 
 ## 继续开发
 
-- 桌面窗口与共享启停从 [main.go](main.go) 开始，传输和消息逻辑见 [files.go](files.go) 和 [share.go](share.go)。桌面和浏览器共用 [App.vue](frontend/src/App.vue)，调用方式见 [api.ts](frontend/src/api.ts)。
-- 首次运行 [构建脚本](build.ps1) 会安装前端依赖、检查类型、打包网页、生成 Windows 资源、运行 Go 测试并生成 EXE。`build/airtoss.ico` 和 `build/airtoss.manifest` 是构建输入，需随源码保留。
+- [backend/](backend/) 是 Go 模块，包含桌面程序、共享服务和测试。桌面窗口与共享启停从 [main.go](backend/main.go) 开始，传输和消息逻辑见 [files.go](backend/files.go) 和 [share.go](backend/share.go)。
+- [frontend/](frontend/) 是 Vue 项目，桌面和浏览器共用 [App.vue](frontend/src/App.vue)，调用方式见 [api.ts](frontend/src/api.ts)。
+- 首次运行 [构建脚本](build.ps1) 会安装前端依赖、检查类型、打包网页、使用 [backend/resources/](backend/resources/) 下的图标和清单生成 Windows 资源、运行 Go 测试并生成 EXE。
 - 修改代码后，先从托盘「彻底退出」再执行 `.\build.ps1 -SkipInstall`。如果前端依赖有变化，请执行完整的 `.\build.ps1`。
-- 只跑 Go 测试时，在首次构建后执行 `go test ./...`。Go 会嵌入 `frontend/dist`，刚克隆时该目录尚未生成；修改页面后可用 `npm.cmd run build --prefix frontend` 单独更新它。
+- 首次构建后，可在仓库根目录执行 `go -C backend test ./...`，或在 `backend/` 中执行 `go test ./...`。Go 会嵌入 `backend/dist/`；修改页面后可在根目录运行 `npm.cmd run build --prefix frontend` 更新它。
 
 更多代码入口、Windows 原生测试命令和手机验收步骤见 [项目现状与开发交接](PROJECT_STATUS.md)。
 

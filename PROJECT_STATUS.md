@@ -54,11 +54,11 @@
 
 | 入口 | 职责 |
 | --- | --- |
-| [main.go](main.go) | Wails 窗口、单实例、配置迁移、网卡选择、二维码、服务启停、剪贴板及桌面文件操作。 |
-| [tray_windows.go](tray_windows.go) | Windows 托盘图标、左键恢复、右键退出、窗口关闭拦截。 |
-| [share.go](share.go) | 登录和会话、在线设备、消息分发、WebSocket 通知、网页与 HTTP 接口。 |
-| [files.go](files.go) | 共享目录访问、文件列表、下载预览、临时文件与重名处理。 |
-| [timestamps_windows.go](timestamps_windows.go) · [movie.go](movie.go) | 读取 EXIF、QuickTime 和视频容器时间，设置 Windows 文件时间。 |
+| [main.go](backend/main.go) | Wails 窗口、单实例、配置迁移、网卡选择、二维码、服务启停、剪贴板及桌面文件操作。 |
+| [tray_windows.go](backend/tray_windows.go) | Windows 托盘图标、左键恢复、右键退出、窗口关闭拦截。 |
+| [share.go](backend/share.go) | 登录和会话、在线设备、消息分发、WebSocket 通知、网页与 HTTP 接口。 |
+| [files.go](backend/files.go) | 共享目录访问、文件列表、下载预览、临时文件与重名处理。 |
+| [timestamps_windows.go](backend/timestamps_windows.go) · [movie.go](backend/movie.go) | 读取 EXIF、QuickTime 和视频容器时间，设置 Windows 文件时间。 |
 | [App.vue](frontend/src/App.vue) · [api.ts](frontend/src/api.ts) | 桌面与访客界面、连接重试、传输进度、文字、主题和键盘处理。 |
 | [PhotoViewer.vue](frontend/src/PhotoViewer.vue) · [ChoicePicker.vue](frontend/src/ChoicePicker.vue) | iPhone 原图预览与保存引导、PIN 模式和收件设备选择。 |
 | [style.css](frontend/src/style.css) · [dark.css](frontend/src/dark.css) | 双栏布局、移动端适配及深色主题。 |
@@ -67,7 +67,7 @@
 
 ## 4. 构建与验证
 
-运行需要 Windows x64 和 WebView2 Runtime。构建使用 Go 1.26.12、Wails v2、Vue 3、TypeScript 和 Vite 7，准备 Node.js 22.12 以上及 npm。依赖版本见 [go.mod](go.mod) 和 [frontend/package.json](frontend/package.json)。
+运行需要 Windows x64 和 WebView2 Runtime。构建使用 Go 1.26.12 或更高版本、Wails v2、Vue 3、TypeScript 和 Vite 7，准备 Node.js 22.12 以上及 npm。依赖版本见 [backend/go.mod](backend/go.mod) 和 [frontend/package.json](frontend/package.json)。
 
 在项目根目录打开 PowerShell。若正在运行同路径的 AirToss，先从托盘「彻底退出」，再覆盖构建产物。
 
@@ -77,12 +77,12 @@
 .\build.ps1 -SkipInstall
 ```
 
-[构建脚本](build.ps1) 依次执行前端类型检查与打包、生成 Windows 图标和清单资源、运行 Go 测试，最后生成 `build/bin/AirToss.exe`。`frontend/node_modules`、`frontend/dist`、`build/bin` 和 `*.syso` 都由构建过程生成。本地设计稿 `design/` 和试验脚本 `.test/` 不参与构建。
+[构建脚本](build.ps1) 先检查前端类型，再用 Vite 将网页打包到 `backend/dist/`，供 Go 嵌入。随后脚本用 `backend/resources/` 中的图标和清单生成 Windows 资源，运行 Go 测试，最后生成 `build/bin/AirToss.exe`。`frontend/node_modules`、`backend/dist`、`backend/*.syso` 和 `build/bin` 均为构建产物。本地设计稿 `design/` 和试验脚本 `.test/` 不参与构建。
 
 | 验证项目 | 已有结果与复核入口 |
 | --- | --- |
-| Go 自动化测试 | 通过。覆盖同名并发上传、文件导入、媒体时间、PIN、旧配置迁移、消息与设备隔离等。前端构建后运行 `go test ./...`。 |
-| Windows 原生验证 | [native_windows_test.go](native_windows_test.go) 覆盖 WebView2 拖放、关闭到托盘后继续下载和退出时停止共享。另已在本机验证托盘恢复、单实例和右键菜单。 |
+| Go 自动化测试 | 通过。覆盖同名并发上传、文件导入、媒体时间、PIN、旧配置迁移、消息与设备隔离等。前端构建后在仓库根目录运行 `go -C backend test ./...`。 |
+| Windows 原生验证 | [native_windows_test.go](backend/native_windows_test.go) 覆盖 WebView2 拖放、关闭到托盘后继续下载和退出时停止共享。另已在本机验证托盘恢复、单实例和右键菜单。 |
 | 移动端模拟 | 曾用 Chrome 模拟 iPhone，验证主题组合、PIN 重试、键盘收起、草稿保留和刷新后的红点。真机复核步骤见下节。 |
 | 真机待复核 | Safari 原生键盘动画、顶部与底部配色、长按存相册，以及真实照片和视频经浏览器上传后能保留哪些时间信息。 |
 
@@ -90,11 +90,11 @@
 
 ```powershell
 $env:AIRTOSS_NATIVE_CHECK = '1'
-go test -tags 'desktop,production' -run '^TestHiddenDesktop$' -timeout 35s -count=1 .
+go -C backend test -tags 'desktop,production' -run '^TestHiddenDesktop$' -timeout 35s -count=1 .
 Remove-Item Env:AIRTOSS_NATIVE_CHECK
 
 $env:AIRTOSS_TRAY_CHECK = '1'
-go test -tags 'desktop,production' -run '^TestTrayShare$' -timeout 30s -count=1 .
+go -C backend test -tags 'desktop,production' -run '^TestTrayShare$' -timeout 30s -count=1 .
 Remove-Item Env:AIRTOSS_TRAY_CHECK
 ```
 
