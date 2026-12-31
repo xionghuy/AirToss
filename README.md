@@ -1,6 +1,6 @@
 # AirToss
 
-Windows 局域网文件和文字互传。电脑端是 Go + Wails 窗口，手机和其他电脑直接用浏览器，Vue 资源内嵌在 EXE 中。桌面、网页和 EXE 文件名使用同一版本号（当前为 **v1.3**）。
+Windows 局域网文件和文字互传。电脑端是 Go + Wails 窗口，手机和其他电脑直接用浏览器，Vue 资源内嵌在 EXE 中。桌面、网页和 EXE 文件名使用同一版本号（当前为 **v1.4**）。
 
 ## 从源码运行
 
@@ -12,7 +12,7 @@ Windows 局域网文件和文字互传。电脑端是 Go + Wails 窗口，手机
 git clone https://github.com/xionghuy/AirToss.git
 cd AirToss
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\build.ps1
-.\build\bin\AirToss-1.3.exe
+.\build\bin\AirToss-1.4.exe
 ```
 
 第三行的执行策略只对本次构建生效。如果本机允许执行脚本，也可以直接运行 `.\build.ps1`。
@@ -30,7 +30,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\build.ps1
 
 ## 使用方法
 
-1. 双击 `build/bin/AirToss-1.3.exe`。首次使用默认目录为 `%USERPROFILE%\Documents\AirToss`。「共享目录」后面显示本机路径，路径右侧的三个图标依次用于打开目录、更换目录、刷新当前目录。
+1. 双击 `build/bin/AirToss-1.4.exe`。窗口默认以最小尺寸 820 × 590 打开，可拖动边缘放大。首次使用默认目录为 `%USERPROFILE%\Documents\AirToss`。「共享目录」后面显示本机路径，路径右侧的三个图标依次用于打开目录、更换目录、刷新当前目录。
 2. 点击「开启共享」。电脑优先使用 WLAN，没有可用无线地址时自动使用有线以太网，端口固定为 `53721`。手机连接同一局域网后扫码，其他电脑也可以在浏览器输入窗口显示的 `http://IP:53721/`。切换网络后请停止再开启共享。若 Windows 询问防火墙访问权限，选择所用的专用网络。
 3. 在电脑端或支持文件夹拖放的桌面浏览器上，将文件或文件夹拖到蓝色虚线区域。文件会复制到当前浏览的目录，子目录和空文件夹会保留，同名目录合并，同名文件自动编号。点号开头的文件和目录、符号链接不导入。通过资源管理器修改目录后，列表会自动更新。
 4. 手机在「共享文件」中点「上传文件」多选照片、视频或文档，传输时请保持页面在前台。点「批量下载」勾选当前目录的文件，再点「下载 ZIP」，每次最多 2000 个文件。图片列表优先显示缩略图，点开查看原图。iPhone 点「存相册」后，长按原图选择「存储到照片」，也可选「下载到『文件』」。在「文字互传」发送和复制多行文字，电脑支持 Ctrl + Enter。

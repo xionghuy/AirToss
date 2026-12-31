@@ -375,9 +375,12 @@ func (d *Desktop) Import(rel, source string) (string, error) {
 	return stored, err
 }
 func appOptions(d *Desktop) *options.App {
+	const minWidth, minHeight = 820, 590
 	var tray systemTray
 	return &options.App{
-		Title: appName, Width: 984, Height: 752, MinWidth: 820, MinHeight: 590, Frameless: true,
+		Title: appName, Frameless: true,
+		Width: minWidth, Height: minHeight,
+		MinWidth: minWidth, MinHeight: minHeight,
 		BackgroundColour: options.NewRGB(255, 255, 255),
 		Bind:             []interface{}{d},
 		OnStartup: func(ctx context.Context) {
