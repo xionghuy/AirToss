@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -163,7 +164,7 @@ type savedFile struct {
 // and publication for a size bucket, never the incoming network stream.
 var publishLocks [64]sync.Mutex
 
-func duplicateName(ctx context.Context, root *os.Root, incoming *os.File, size int64, buf []byte, access *writeAccess) string {
+func duplicateName(ctx context.Context, root *os.Root, incoming *os.File, name string, size int64, buf []byte, access *writeAccess) string {
 	dir, err := root.Open(".")
 	if err != nil {
 		return ""
@@ -186,7 +187,8 @@ func duplicateName(ctx context.Context, root *os.Root, incoming *os.File, size i
 			if e != nil {
 				continue
 			}
-			equal := equalFiles(ctx, incoming, other, size, buf, access)
+			mov := strings.EqualFold(path.Ext(name), ".mov") && strings.EqualFold(path.Ext(item.Name()), ".mov")
+			equal := equalFiles(ctx, incoming, other, size, buf, access, mov)
 			other.Close()
 			if equal {
 				current, e := root.Lstat(item.Name())
@@ -201,7 +203,8 @@ func duplicateName(ctx context.Context, root *os.Root, incoming *os.File, size i
 	}
 }
 
-func equalFiles(ctx context.Context, a, b *os.File, size int64, buf []byte, access *writeAccess) bool {
+func equalFiles(ctx context.Context, a, b *os.File, size int64, buf []byte, access *writeAccess, mov bool) bool {
+	var fields []movieField
 	half := len(buf) / 2
 	for off := int64(0); off < size; {
 		if ctx.Err() != nil || (access != nil && access.ctx.Err() != nil) {
@@ -212,8 +215,30 @@ func equalFiles(ctx context.Context, a, b *os.File, size int64, buf []byte, acce
 		if _, err := a.ReadAt(x, off); err != nil {
 			return false
 		}
-		if _, err := b.ReadAt(y, off); err != nil || !bytes.Equal(x, y) {
+		if _, err := b.ReadAt(y, off); err != nil {
 			return false
+		}
+		if !bytes.Equal(x, y) {
+			if !mov {
+				return false
+			}
+			if fields == nil {
+				fields = movieExportFields(a, size)
+				if len(fields) == 0 || !slices.Equal(fields, movieExportFields(b, size)) {
+					return false
+				}
+			}
+			// Only mask the scratch buffers. Never edit either movie on disk.
+			for _, field := range fields {
+				lo, hi := max(field.begin-off, 0), min(field.end-off, n)
+				if lo < hi {
+					clear(x[lo:hi])
+					clear(y[lo:hi])
+				}
+			}
+			if !bytes.Equal(x, y) {
+				return false
+			}
 		}
 		off += n
 	}
@@ -280,7 +305,7 @@ func save(ctx context.Context, base, rel, name string, src io.Reader, size int64
 	lock := &publishLocks[written%int64(len(publishLocks))]
 	lock.Lock()
 	defer lock.Unlock()
-	duplicate := duplicateName(ctx, root, f, written, buf, opts.access)
+	duplicate := duplicateName(ctx, root, f, name, written, buf, opts.access)
 	ext := path.Ext(name)
 	if duplicate == "" {
 		preserveTimes(f, written, strings.ToLower(ext), times)

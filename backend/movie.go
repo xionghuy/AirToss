@@ -12,6 +12,8 @@ import (
 // several GB of video, the mdat payload is never loaded into memory.
 func boxes(r *io.SectionReader, start int64) iter.Seq2[string, *io.SectionReader] {
 	return func(yield func(string, *io.SectionReader) bool) {
+		// Keep children relative to the same reader so Outer reports file offsets.
+		source, base, _ := r.Outer()
 		var header [16]byte
 		for n, pos := 0, start; n < 4096 && pos < r.Size(); n++ {
 			if _, err := r.ReadAt(header[:8], pos); err != nil {
@@ -32,7 +34,7 @@ func boxes(r *io.SectionReader, start int64) iter.Seq2[string, *io.SectionReader
 			if length < head || length > r.Size()-pos {
 				return
 			}
-			if !yield(string(header[4:8]), io.NewSectionReader(r, pos+head, length-head)) {
+			if !yield(string(header[4:8]), io.NewSectionReader(source, base+pos+head, length-head)) {
 				return
 			}
 			pos += length
