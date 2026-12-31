@@ -10,12 +10,9 @@ const confirmClear = ref(false)
 let query = 0
 
 type HistoryItem = TransferHistory['items'][number]
-function resultLabel(t: HistoryItem) {
-  if (t.kind !== '下载' || t.result === '已完成') return t.result
-  if (t.result === '失败') return '发送失败'
-  const label = t.result === '分段发送' ? '分段发送' : '已发送'
-  const total = t.total && t.total > t.bytes ? ` / ${size(t.total)}` : ''
-  return `${label} ${size(t.bytes)}${total}`
+function sentInFull(t: HistoryItem) {
+  // The host checks byte counts. Older successful streams may lack a total.
+  return t.result === '已完成' || (t.result === '已发送' && !t.total)
 }
 async function loadHistory() {
   const id = ++query
@@ -74,7 +71,7 @@ watch(open, (visible, _, onCleanup) => {
         <button aria-label="关闭传输记录" @click="open = false"><X :size="16" /></button>
       </div>
       <small v-if="history.unsaved" class="warn">无法写入记录，最新记录仅本次可见</small>
-      <small v-else>仅本机保留最近 100 条 · 已完成表示主机已发完文件</small>
+      <small v-else>仅本机保留最近 100 条 · 发送成功表示主机已发完文件</small>
       <div class="panelScroll">
         <div v-if="!history.items.length" class="noHistory">暂无传输记录</div>
         <div v-for="(t, i) in history.items" :key="i" class="row panelItem">
@@ -83,14 +80,14 @@ watch(open, (visible, _, onCleanup) => {
             <div class="clip" :title="t.name">{{ t.name }}</div>
             <small class="clip">
               {{ t.kind }} · {{ t.peer }}
-              <template v-if="t.result === '已完成'"> · {{ size(t.total ?? t.bytes) }}</template>
-              <template v-else-if="t.kind !== '下载' && t.bytes >= 0"> · {{ size(t.bytes) }}</template>
-              <template v-else-if="t.result === '发送中断'"> · 中断</template>
-              <template v-else-if="t.result === '失败' && t.bytes > 0"> · 已发送 {{ size(t.bytes) }}</template>
+              <template v-if="(t.total ?? t.bytes) >= 0"> · {{ size(t.total ?? t.bytes) }}</template>
             </small>
           </div>
           <div class="result">
-            <small :class="{ warn: t.result === '失败' }">{{ resultLabel(t) }}</small>
+            <small v-if="t.kind === '下载'" :class="{ warn: !sentInFull(t) }">
+              {{ sentInFull(t) ? '发送成功' : '发送失败' }}
+            </small>
+            <small v-else :class="{ warn: t.result === '失败' }">{{ t.result }}</small>
             <small :title="new Date(t.time).toLocaleString('zh-CN')">{{ new Date(t.time).toLocaleString('zh-CN',
               { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) }}</small>
           </div>
