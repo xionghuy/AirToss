@@ -157,11 +157,23 @@ async function copyQr() {
     // four-module quiet zone for scanning on arbitrary backgrounds.
     const margin = 40
     const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = image.naturalWidth + 2 * margin
+    const code = state.value.code
+    const pinHeight = 64
+    canvas.width = image.naturalWidth + 2 * margin
+    canvas.height = canvas.width + (code ? pinHeight : 0)
     const ctx = canvas.getContext('2d')!
     ctx.fillStyle = '#fff'
     ctx.fillRect(0, 0, canvas.width, canvas.height)
     ctx.drawImage(image, margin, margin)
+    if (code) {
+      ctx.fillStyle = '#ebf3ff'
+      ctx.fillRect(0, canvas.width, canvas.width, pinHeight)
+      ctx.fillStyle = '#174db6'
+      ctx.font = '600 30px "Segoe UI", sans-serif'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(`PIN  ${code}`, canvas.width / 2, canvas.width + pinHeight / 2)
+    }
     const png = new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(blob => blob ? resolve(blob) : reject(Error()), 'image/png')
     })
