@@ -19,6 +19,7 @@ import {
   Copy,
   Smartphone,
   FolderOpen,
+  FolderSearch,
   FolderSync,
   RefreshCw,
   Image,
@@ -33,7 +34,6 @@ import {
   Send,
   QrCode,
   Monitor,
-  ExternalLink,
   LoaderCircle,
   Check,
   LockKeyhole,
@@ -872,10 +872,11 @@ onMounted(async () => {
               </label>
               <button
                 v-else-if="desktop"
-                title="在资源管理器中显示"
+                title="在资源管理器中定位文件"
+                :aria-label="'定位文件 ' + f.name"
                 @click="desktop.Open(dir, f.name).catch(tell)"
               >
-                <ExternalLink :size="17" />
+                <FolderSearch :size="20" />
               </button>
               <button
                 v-else-if="ios && isPhoto(f)"
