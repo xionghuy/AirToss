@@ -353,7 +353,6 @@ async function downloadArchive(folder?: string) {
     document.body.append(link)
     link.click()
     link.remove()
-    tell(folder ? `已开始下载 ${folder}.zip` : `已开始下载 ${names?.length} 个文件`)
     if (!folder) cancelBatch()
   } catch (e) {
     tell(e)
