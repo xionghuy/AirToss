@@ -24,6 +24,12 @@ type Transfer struct {
 	Result string `json:"result"`
 }
 
+func (t *Transfer) checkCompletion() {
+	if t.Kind == "下载" && t.Result != "失败" && t.Total > 0 && t.Bytes >= t.Total {
+		t.Result = "已完成"
+	}
+}
+
 type transferLog struct {
 	mu      sync.Mutex
 	path    string
@@ -58,6 +64,11 @@ func openTransferLog(dir string, notify func()) *transferLog {
 	l := &transferLog{path: filepath.Join(dir, ".airtoss-history.json"), notify: notify}
 	if b, err := os.ReadFile(l.path); err == nil && json.Unmarshal(b, &l.items) == nil {
 		l.items = l.items[:min(len(l.items), historyLimit)]
+		// Older records may already have both byte counts. Do not infer
+		// missing totals from files that could have changed since then.
+		for i := range l.items {
+			l.items[i].checkCompletion()
+		}
 	} else {
 		l.items = nil
 	}
@@ -159,6 +170,8 @@ func (l *transferLog) download(w http.ResponseWriter, r *http.Request, kind, pee
 			result = "发送中断"
 		case complete && out.status == http.StatusPartialContent:
 			result = "分段发送"
+		case complete && err == nil && expected == 0:
+			result = "已完成" // Explicitly empty file, not an unknown length.
 		case complete:
 			result = "已发送"
 		}
@@ -167,13 +180,15 @@ func (l *transferLog) download(w http.ResponseWriter, r *http.Request, kind, pee
 			total = expected
 		} else if out.status == http.StatusPartialContent {
 			// Content-Length covers only the requested range, not the whole file.
-			// Multipart ranges and streaming ZIPs may have no known file size.
+			// Multipart ranges may have no known file size.
 			_, length, _ := strings.Cut(w.Header().Get("Content-Range"), "/")
 			if size, err := strconv.ParseInt(length, 10, 64); err == nil && size > 0 {
 				total = size
 			}
 		}
-		l.add(Transfer{Kind: kind, Peer: peer, Name: name, Bytes: out.bytes, Total: total, Result: result})
+		record := Transfer{Kind: kind, Peer: peer, Name: name, Bytes: out.bytes, Total: total, Result: result}
+		record.checkCompletion()
+		l.add(record)
 	}()
 	send(out)
 	complete = true

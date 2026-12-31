@@ -11,7 +11,7 @@ let query = 0
 
 type HistoryItem = TransferHistory['items'][number]
 function resultLabel(t: HistoryItem) {
-  if (t.kind !== '下载') return t.result
+  if (t.kind !== '下载' || t.result === '已完成') return t.result
   if (t.result === '失败') return '发送失败'
   const label = t.result === '分段发送' ? '分段发送' : '已发送'
   const total = t.total && t.total > t.bytes ? ` / ${size(t.total)}` : ''
@@ -74,7 +74,7 @@ watch(open, (visible, _, onCleanup) => {
         <button aria-label="关闭传输记录" @click="open = false"><X :size="16" /></button>
       </div>
       <small v-if="history.unsaved" class="warn">无法写入记录，最新记录仅本次可见</small>
-      <small v-else>仅本机保留最近 100 条 · 下载记录不代表对方已保存</small>
+      <small v-else>仅本机保留最近 100 条 · 已完成表示主机已发完文件</small>
       <div class="panelScroll">
         <div v-if="!history.items.length" class="noHistory">暂无传输记录</div>
         <div v-for="(t, i) in history.items" :key="i" class="row panelItem">
@@ -83,7 +83,8 @@ watch(open, (visible, _, onCleanup) => {
             <div class="clip" :title="t.name">{{ t.name }}</div>
             <small class="clip">
               {{ t.kind }} · {{ t.peer }}
-              <template v-if="t.kind !== '下载' && t.bytes >= 0"> · {{ size(t.bytes) }}</template>
+              <template v-if="t.result === '已完成'"> · {{ size(t.total ?? t.bytes) }}</template>
+              <template v-else-if="t.kind !== '下载' && t.bytes >= 0"> · {{ size(t.bytes) }}</template>
               <template v-else-if="t.result === '发送中断'"> · 中断</template>
               <template v-else-if="t.result === '失败' && t.bytes > 0"> · 已发送 {{ size(t.bytes) }}</template>
             </small>

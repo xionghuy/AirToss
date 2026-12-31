@@ -208,6 +208,9 @@ func TestDownloadHistoryOutcomes(t *testing.T) {
 	}{
 		{"cancelled stream", 200, "", true, "发送中断", 3, 0},
 		{"short body", 200, "243", false, "发送中断", 3, 243},
+		{"exact length", 200, "3", false, "已完成", 3, 3},
+		{"late cancellation", 200, "3", true, "已完成", 3, 3},
+		{"exceeds length", 200, "2", false, "已完成", 3, 2},
 		{"range", 206, "3", false, "分段发送", 3, 0},
 		{"missing file", 404, "3", false, "失败", 0, 0},
 	} {
@@ -229,6 +232,18 @@ func TestDownloadHistoryOutcomes(t *testing.T) {
 				t.Fatalf("unexpected download record: %+v", got)
 			}
 		})
+	}
+}
+
+func TestPreviousDownloadHistory(t *testing.T) {
+	dir := t.TempDir()
+	log := openTransferLog(dir, nil)
+	log.add(Transfer{Kind: "下载", Name: "old.zip", Bytes: 1024, Result: "已发送"})
+	log.add(Transfer{Kind: "下载", Name: "app.apk", Bytes: 1000, Total: 1000, Result: "已发送"})
+	log.add(Transfer{Kind: "下载", Name: "partial.apk", Bytes: 999, Total: 1000, Result: "发送中断"})
+	items := openTransferLog(dir, nil).items
+	if len(items) != 3 || items[0].Result != "发送中断" || items[1].Result != "已完成" || items[2].Result != "已发送" {
+		t.Fatalf("unexpected legacy download records: %+v", items)
 	}
 }
 
@@ -261,7 +276,7 @@ func TestTransferHistory(t *testing.T) {
 	items := d.History().Items
 	if len(items) != 2 || items[0].Result != "分段发送" || items[0].Bytes != 2 || items[0].Total != 5 ||
 		items[1].Name != filepath.Base(path) || items[1].Bytes != 5 || items[1].Total != 5 ||
-		items[1].Kind != "下载" || items[1].Peer != "iPhone" || items[1].Result != "已发送" {
+		items[1].Kind != "下载" || items[1].Peer != "iPhone" || items[1].Result != "已完成" {
 		t.Fatal(items)
 	}
 	if err := d.ClearHistory(); err != nil || len(openTransferLog(dir, nil).items) != 0 {

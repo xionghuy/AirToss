@@ -39,6 +39,11 @@ func TestFolderUploadRetryAndArchive(t *testing.T) {
 		if w.Code != want {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
 		}
+		if method == "GET" && strings.HasPrefix(path, "archive?") && want == 200 {
+			if w.Result().ContentLength != int64(w.Body.Len()) || s.log.items[0].Total != int64(w.Body.Len()) {
+				t.Fatalf("ZIP size mismatch: header=%d, history=%d, actual=%d", w.Result().ContentLength, s.log.items[0].Total, w.Body.Len())
+			}
+		}
 		return w.Body.Bytes()
 	}
 	call("one", "POST", "folder?dir=photos/empty", "", "", 204)
@@ -101,7 +106,7 @@ func TestFolderUploadRetryAndArchive(t *testing.T) {
 	call("one", "GET", url, "", "", 404)
 	z, err = zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if len(s.log.items) != 4 || s.log.items[0].Name != "photos.zip" || s.log.items[1].Name != "AirToss.zip" ||
-		s.log.items[0].Bytes != int64(len(data)) || s.log.items[0].Result != "已发送" {
+		s.log.items[0].Bytes != int64(len(data)) || s.log.items[0].Result != "已完成" {
 		t.Fatalf("incorrect archive history: %+v", s.log.items)
 	}
 	if err != nil || len(z.File) != 5 {
@@ -126,6 +131,50 @@ func TestFolderUploadRetryAndArchive(t *testing.T) {
 		if err != nil || string(content) != want {
 			t.Fatalf("folder ZIP contents of %s: %q, %v", entry.Name, content, err)
 		}
+	}
+}
+
+// Stop partway through the response, before the ZIP directory can be written.
+type interruptedArchiveWriter struct {
+	*httptest.ResponseRecorder
+	limit int
+}
+
+func (w interruptedArchiveWriter) Write(p []byte) (int, error) {
+	remaining := w.limit - w.Body.Len()
+	if len(p) <= remaining {
+		return w.ResponseRecorder.Write(p)
+	}
+	n, _ := w.ResponseRecorder.Write(p[:remaining])
+	return n, io.ErrClosedPipe
+}
+
+func TestInterruptedArchiveSize(t *testing.T) {
+	base := t.TempDir()
+	if err := os.WriteFile(filepath.Join(base, "应用.apk"), make([]byte, 64<<10), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := newShare(Config{Folder: base, PINMode: pinNone}, "PC", func() {}, func(string) {})
+	defer s.close()
+	s.log = openTransferLog(t.TempDir(), nil)
+	a := archiveRequest{Names: []string{"应用.apk"}}
+	req := httptest.NewRequest("GET", "/api/archive", nil)
+	full := httptest.NewRecorder()
+	s.writeArchive(full, req, a, "AirToss.zip")
+	w := interruptedArchiveWriter{httptest.NewRecorder(), 10240}
+	func() {
+		defer func() {
+			if got := recover(); got != http.ErrAbortHandler {
+				t.Fatalf("expected an aborted response, got %v", got)
+			}
+		}()
+		s.log.download(w, req, "下载", "iPhone", "AirToss.zip", func(out http.ResponseWriter) {
+			s.writeArchive(out, req, a, "AirToss.zip")
+		})
+	}()
+	got := s.log.items[0]
+	if got.Result != "发送中断" || got.Bytes != int64(w.limit) || got.Total != int64(full.Body.Len()) || got.Total <= 64<<10 {
+		t.Fatalf("partial ZIP: %+v, actual archive length %d", got, full.Body.Len())
 	}
 }
 
