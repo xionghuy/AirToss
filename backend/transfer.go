@@ -340,9 +340,16 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, visitor *session,
 		if s.parkUpload(key, part, visitor, access) {
 			parked = true
 			if err != nil {
-				writeError(w, err)
+				if spec.jsonAck && errors.Is(err, errInterrupted) {
+					http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				} else {
+					writeError(w, err)
+				}
 			} else {
-				replyOffset(w, offset)
+				spec.replyOffset(w, offset)
+				if spec.jsonAck {
+					_ = control.Flush()
+				}
 			}
 			return
 		}

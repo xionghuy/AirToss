@@ -110,49 +110,109 @@ export const smallFileLimit = 8 * 1024 * 1024
 const chunkSize = 4 * 1024 * 1024
 export type UploadProgress = (done: number, total: number, checkpoint?: boolean) => void
 
+// Read one bounded chunk at a time. Sending an ArrayBuffer avoids relying on
+// the browser's networking process to reopen a sliced photo-library file.
+function readPart(file: File, offset: number, signal: AbortSignal): Promise<ArrayBuffer> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(Error('已取消上传'))
+    const reader = new FileReader()
+    const stop = () => reader.abort()
+    const end = Math.min(file.size, offset + chunkSize)
+    const timer = window.setTimeout(stop, 15000)
+    const cleanup = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', stop)
+    }
+    const failed = () => {
+      cleanup()
+      reject(signal.aborted ? Error('已取消上传') : new RequestError(0, '无法读取视频或文件，请重新选择后上传'))
+    }
+    reader.onabort = reader.onerror = failed
+    reader.onload = () => {
+      const bytes = reader.result
+      if (!(bytes instanceof ArrayBuffer) || bytes.byteLength !== end - offset) return failed()
+      cleanup()
+      resolve(bytes)
+    }
+    signal.addEventListener('abort', stop, { once: true })
+    try { reader.readAsArrayBuffer(file.slice(offset, end)) } catch { failed() }
+  })
+}
+
 // A number is the host's confirmed offset. A saved result (including a replay
 // after a lost final response) is the only signal that the file was published.
-function sendBody(query: URLSearchParams, file: File, id: string, progress: UploadProgress,
+async function sendBody(query: URLSearchParams, file: File, id: string, progress: UploadProgress,
   phase: '' | 'part' | 'probe', offset: number, signal: AbortSignal) {
+  const body = phase === 'part' ? await readPart(file, offset, signal) : phase === 'probe' ? null : file
   return new Promise<SavedFile | number>((resolve, reject) => {
     if (signal.aborted) return reject(Error('已取消上传'))
     const xhr = new XMLHttpRequest()
+    let idle: number | undefined
+    let expired = false
     const abort = () => xhr.abort()
-    signal.addEventListener('abort', abort, { once: true })
-    xhr.onloadend = () => signal.removeEventListener('abort', abort)
+    const cleanup = () => {
+      clearTimeout(idle)
+      signal.removeEventListener('abort', abort)
+    }
+    // Renew on progress instead of killing a slow but healthy request. The
+    // last part may also need a long, server-side duplicate comparison.
+    function armIdle() {
+      if (!phase || expired || signal.aborted) return
+      clearTimeout(idle)
+      const final = phase === 'part' && offset + chunkSize >= file.size
+      idle = window.setTimeout(() => {
+        expired = true
+        xhr.abort()
+        reject(new RequestError(0, '分片确认超时，请重试'))
+        cleanup()
+      }, final ? 90000 : 12000)
+    }
     if (phase) query.set('phase', phase)
     xhr.open('POST', (desktop ? '/api/paste?' : '/api/upload?') + query)
     xhr.setRequestHeader('X-AirToss', '1')
     if (desktop || phase) xhr.setRequestHeader('X-AirToss-Size', String(file.size))
+    if (phase) xhr.setRequestHeader('X-AirToss-Ack', 'json')
     if (phase === 'part') xhr.setRequestHeader('X-AirToss-Offset', String(offset))
     xhr.setRequestHeader('X-AirToss-Transfer', id)
     if (Number.isSafeInteger(file.lastModified) && file.lastModified > 0) {
       xhr.setRequestHeader('X-AirToss-Modified', String(file.lastModified))
     }
-    if (phase) xhr.timeout = 90000
-    xhr.upload.onprogress = e => progress(offset + e.loaded, file.size)
+    xhr.upload.onprogress = e => {
+      armIdle()
+      progress(offset + e.loaded, file.size)
+    }
     xhr.onerror = xhr.ontimeout = () => reject(new RequestError(0, '网络中断，请重试'))
-    xhr.onabort = () => reject(new Error('传输已中断'))
+    xhr.onabort = () => reject(expired ? new RequestError(0, '分片确认超时，请重试') : Error('传输已中断'))
+    xhr.onloadend = cleanup
     xhr.onload = () => {
-      if (phase && xhr.status === 204) {
-        const value = xhr.getResponseHeader('X-AirToss-Offset')
-        const next = Number(value)
-        if (!value || !Number.isSafeInteger(next) || next < 0 || next >= file.size ||
-          (phase === 'part' && next === offset)) return reject(Error('未收到有效的续传进度'))
-        return resolve(next)
+      if (xhr.status !== 200 && !(phase && xhr.status === 204)) {
+        return reject(new RequestError(xhr.status, xhr.responseText.trim()))
       }
-      if (xhr.status !== 200) return reject(new RequestError(xhr.status, xhr.responseText.trim()))
       try {
+        const value = xhr.status === 204 ? { offset: Number(xhr.getResponseHeader('X-AirToss-Offset') ?? NaN) }
+          : JSON.parse(xhr.responseText)
+        if (phase && typeof value === 'object' && value !== null) {
+          const next = value.offset
+          if (!Number.isSafeInteger(next) || next < 0 || next >= file.size ||
+            (phase === 'part' && next <= offset)) throw Error()
+          return resolve(next)
+        }
+        if (typeof value !== 'string' || !value) throw Error()
         resolve({
-          name: JSON.parse(xhr.responseText), duplicate: xhr.getResponseHeader('X-AirToss-Duplicate') === '1',
+          name: value, duplicate: xhr.getResponseHeader('X-AirToss-Duplicate') === '1',
           dir: decodeURIComponent(xhr.getResponseHeader('X-AirToss-Dir') || ''),
           fileID: xhr.getResponseHeader('X-AirToss-File') || undefined,
         })
       } catch {
-        reject(new Error('未收到传输确认，请重试'))
+        reject(new RequestError(0, '未收到有效的传输确认，请重试'))
       }
     }
-    xhr.send(phase === 'probe' ? null : phase === 'part' ? file.slice(offset, offset + chunkSize) : file)
+    signal.addEventListener('abort', abort, { once: true })
+    armIdle()
+    try { xhr.send(body) } catch {
+      cleanup()
+      reject(new RequestError(0, '无法发送分片，请重试'))
+    }
   })
 }
 
@@ -162,6 +222,7 @@ export async function upload(dir: string, sub: string, file: File, id: string, p
   const resumable = !desktop && file.size > smallFileLimit
   let offset = 0, retries = 0, probe = resumable
   while (true) {
+    if (signal.aborted) throw Error('已取消上传')
     if (readOnly()) throw new RequestError(403, '当前为只读共享，无法上传')
     try {
       const result = await sendBody(query, file, id, progress, !resumable ? '' : probe ? 'probe' : 'part', offset, signal)
@@ -172,7 +233,7 @@ export async function upload(dir: string, sub: string, file: File, id: string, p
       offset = result
       probe = false
     } catch (e) {
-      if (!resumable || !(e instanceof RequestError) || (e.status !== 0 && e.status !== 409 && e.status < 500) ||
+      if (signal.aborted || !resumable || !(e instanceof RequestError) || (e.status !== 0 && e.status !== 409 && e.status < 500) ||
         retries >= 3 || readOnly()) throw e
       status(`等待续传 ${retries + 1}/3`)
       await new Promise<void>(resolve => {

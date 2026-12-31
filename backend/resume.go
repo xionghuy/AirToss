@@ -21,9 +21,9 @@ type uploadInfo struct {
 	size                int64
 }
 type uploadSpec struct {
-	info           uploadInfo
-	chunked, probe bool
-	offset         int64
+	info                    uploadInfo
+	chunked, probe, jsonAck bool
+	offset                  int64
 }
 type partialUpload struct {
 	info   uploadInfo
@@ -43,6 +43,7 @@ func parseUpload(r *http.Request, dir, name, id string) (uploadSpec, error) {
 	}
 	spec.info.size = size
 	spec.chunked = true
+	spec.jsonAck = r.Header.Get("X-AirToss-Ack") == "json"
 	spec.probe = phase == "probe"
 	if spec.probe {
 		if r.ContentLength != 0 {
@@ -58,7 +59,16 @@ func parseUpload(r *http.Request, dir, name, id string) (uploadSpec, error) {
 	return spec, nil
 }
 
-func replyOffset(w http.ResponseWriter, n int64) {
+// New clients request an explicit response body for every checkpoint. Keep
+// the original 204 protocol for tabs still running an older frontend.
+func (spec uploadSpec) replyOffset(w http.ResponseWriter, n int64) {
+	if spec.jsonAck {
+		data := `{"offset":` + strconv.FormatInt(n, 10) + `}`
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		_, _ = io.WriteString(w, data)
+		return
+	}
 	w.Header().Set("X-AirToss-Offset", strconv.FormatInt(n, 10))
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -100,7 +110,7 @@ func (s *share) claimUpload(w http.ResponseWriter, key uploadKey, spec uploadSpe
 		return nil, nil
 	}
 	if spec.probe || spec.offset != offset {
-		replyOffset(w, offset)
+		spec.replyOffset(w, offset)
 		return nil, nil
 	}
 	if part != nil {

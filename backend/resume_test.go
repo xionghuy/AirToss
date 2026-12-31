@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -85,5 +86,56 @@ func TestUploadCheckpoints(t *testing.T) {
 	s.close()
 	if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 1 || files[0].Name() != "film.bin" {
 		t.Fatal("partial files left behind", files, err)
+	}
+}
+
+// A client that missed the first acknowledgement must be able to probe the
+// committed offset, retry a short second part and finish with just one record.
+func TestJSONCheckpointAfterLostReply(t *testing.T) {
+	d, _ := transferFixture(t)
+	h := d.active.handler(assets, "test")
+	const total = 2*chunkSize + 17
+	request := func(phase string, offset int, payload string, declared int, code int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest("POST", "http://test/api/upload?name=movie.mov&phase="+phase, strings.NewReader(payload))
+		r.AddCookie(&http.Cookie{Name: "airtoss", Value: "one"})
+		r.ContentLength = int64(declared)
+		r.Header.Set("X-AirToss", "1")
+		r.Header.Set("X-AirToss-Ack", "json")
+		r.Header.Set("X-AirToss-Transfer", "movie")
+		r.Header.Set("X-AirToss-Size", strconv.Itoa(total))
+		r.Header.Set("X-AirToss-Offset", strconv.Itoa(offset))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != code {
+			t.Fatalf("%s at %d: HTTP %d, %s", phase, offset, w.Code, w.Body.String())
+		}
+		return w
+	}
+	checkpoint := func(w *httptest.ResponseRecorder, want int) {
+		t.Helper()
+		var ack struct {
+			Offset *int `json:"offset"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &ack); err != nil || ack.Offset == nil || *ack.Offset != want || w.Header().Get("Content-Length") != strconv.Itoa(w.Body.Len()) {
+			t.Fatalf("want offset %d, got %q", want, w.Body.String())
+		}
+	}
+	probe := func() *httptest.ResponseRecorder { return request("probe", 0, "", 0, 200) }
+	checkpoint(probe(), 0)
+	first, second, tail := strings.Repeat("A", chunkSize), strings.Repeat("B", chunkSize), strings.Repeat("C", 17)
+	request("part", 0, first, chunkSize, 200) // discard acknowledgement
+	checkpoint(probe(), chunkSize)
+	request("part", chunkSize, "interrupted", chunkSize, 503)
+	checkpoint(probe(), chunkSize)
+	checkpoint(request("part", chunkSize, second, chunkSize, 200), 2*chunkSize)
+	request("part", 2*chunkSize, tail, len(tail), 200)
+	var name string
+	if json.Unmarshal(probe().Body.Bytes(), &name) != nil || name != "movie.mov" || len(d.History().Items) != 1 {
+		t.Fatal("missing or repeated final acknowledgement")
+	}
+	b, err := os.ReadFile(filepath.Join(d.cfg.Folder, "iPhone", name))
+	if err != nil || string(b) != first+second+tail {
+		t.Fatal("incorrect resumed file", err)
 	}
 }
