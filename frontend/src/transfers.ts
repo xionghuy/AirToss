@@ -1,5 +1,5 @@
 import { computed, ref, shallowRef, type ComputedRef } from 'vue'
-import { api, desktop, type FileTarget, type ImportItem, requestID, RequestError, upload } from './api'
+import { api, desktop, type FileTarget, type ImportItem, requestID, RequestError, smallFileLimit, upload, type UploadProgress } from './api'
 
 type WebJob = {
   dir: string
@@ -69,8 +69,8 @@ export function useTransfers(tell: (msg: unknown, target?: FileTarget) => void, 
   const move = ref({ title: '', done: 0, total: 0, speed: 0 })
   const failed = shallowRef<Job[]>([])
   const notice = ref('')
-  let base = 0, current = 0, loaded = 0, transferred = 0
-  let source: string | undefined
+  let transferred = 0
+  let local: { source: string; report: UploadProgress } | undefined
   const eta = computed(() => {
     const { done, total, speed } = move.value
     if (!total || done >= total) return '正在确认…'
@@ -81,19 +81,13 @@ export function useTransfers(tell: (msg: unknown, target?: FileTarget) => void, 
     return `约 ${(seconds / 3600).toFixed(1)} 小时`
   })
   function progress(done: number, total: number, path?: string) {
-    if (!move.value.title || path !== source) return
-    // A local file may have changed size since the directory was enumerated.
-    move.value.total += total - current
-    current = total
-    const bytes = Math.min(total, done)
-    transferred += Math.max(0, bytes - loaded)
-    loaded = bytes
-    move.value.done = base + bytes
+    if (local && path === local.source) local.report(done, total)
   }
-  async function run(job: Job) {
+  async function run(job: Job, report: UploadProgress, status: (text: string) => void) {
     if ('source' in job) {
       if (job.error) throw Error(job.error)
-      return desktop!.Import(job.dir, job.source)
+      local = { source: job.source, report }
+      try { return await desktop!.Import(job.dir, job.source) } finally { local = undefined }
     }
     if (job.entry && !job.file) job.file = await readEntry(job.entry)
     if (!job.file) {
@@ -101,7 +95,7 @@ export function useTransfers(tell: (msg: unknown, target?: FileTarget) => void, 
       await api('folder?' + new URLSearchParams({ dir, sub }), {})
       return { name: job.name, duplicate: false }
     }
-    return upload(job.dir, job.sub, job.file, job.id, progress)
+    return upload(job.dir, job.sub, job.file, job.id, report, status, () => readOnly.value)
   }
   function dismiss() {
     failed.value = []
@@ -126,10 +120,10 @@ export function useTransfers(tell: (msg: unknown, target?: FileTarget) => void, 
       // Resolve dropped handles before starting; only metadata is needed for
       // the batch total. An unreadable file must not block its siblings.
       for (const job of jobs) {
-        if ('entry' in job && job.entry) job.file = await readEntry(job.entry).catch(() => undefined)
+        if ('entry' in job && job.entry && !job.file) job.file = await readEntry(job.entry).catch(() => undefined)
       }
       move.value.total = jobs.reduce((sum, job) => sum + jobSize(job), 0)
-      base = transferred = 0
+      transferred = 0
       const samples = [{ at: performance.now(), bytes: 0 }]
       meter = window.setInterval(() => {
         const at = performance.now()
@@ -139,36 +133,65 @@ export function useTransfers(tell: (msg: unknown, target?: FileTarget) => void, 
       }, 400)
       const errors: Job[] = []
       let duplicate: FileTarget | undefined
-      let complete = 0, duplicates = 0, last = '', firstError = ''
-      for (const [i, job] of jobs.entries()) {
+      let complete = 0, duplicates = 0, last = '', firstError = '', stopped = false
+      let cursor = 0, active = 0
+      async function processJob(index: number) {
+        const job = jobs[index]
         const name = 'source' in job ? job.source.split(/[\\/]/).pop() : job.name
-        move.value.title = `${i + 1}/${jobs.length}　${name}`
-        source = 'source' in job ? job.source : undefined
-        current = jobSize(job)
-        loaded = 0
+        const title = `${index + 1}/${jobs.length}　${name}`
+        const status = (text: string) => { move.value.title = text ? `${text} · ${title}` : title }
+        active++
+        const showBatch = () => { move.value.title = `${complete + errors.length}/${jobs.length} 已处理 · ${active} 项上传中` }
+        if (active > 1) showBatch()
+        else status('')
+        let current = jobSize(job), loaded = 0
+        // Each request owns its counter. Restored checkpoints count towards
+        // completion but are never attributed to the current network speed.
+        const report: UploadProgress = (done, total, checkpoint) => {
+          move.value.total += total - current
+          current = total
+          const bytes = Math.min(total, done)
+          if (!checkpoint) transferred += Math.max(0, bytes - loaded)
+          move.value.done += bytes - loaded
+          loaded = bytes
+        }
         try {
           if (readOnly.value) throw new RequestError(403, '当前为只读共享，无法上传')
-          const saved = await run(job)
+          const saved = await run(job, report, status)
           last = saved.name
           if (saved.duplicate) {
             duplicates++
             duplicate = saved
           } else if (!desktop && 'dir' in saved && saved.dir) markNew(join(saved.dir, saved.name))
-          progress(current, current, source)
-          base += current
+          report(current, current)
           complete++
         } catch (e) {
-          move.value.done = base
+          move.value.done -= loaded
           move.value.total -= current
           errors.push(job)
           firstError ||= `${name}：${e instanceof Error ? e.message : String(e)}`
-          if (readOnly.value || (e instanceof RequestError && [401, 403].includes(e.status))) {
-            for (const pending of jobs.slice(i + 1)) errors.push(pending)
-            if (e instanceof RequestError && e.status === 401) reconnect()
-            break
+          if (readOnly.value || (e instanceof RequestError && [401, 403, 410].includes(e.status))) {
+            if (!stopped && e instanceof RequestError && e.status === 401) reconnect()
+            stopped = true
           }
+        } finally {
+          active--
+          if (active) showBatch()
         }
       }
+      // Run contiguous small browser files in a sliding window. Drain it before
+      // a large file, empty folder, or native import (one native progress source).
+      function small(job: Job) {
+        return !desktop && 'file' in job && !!job.file && job.file.size <= smallFileLimit
+      }
+      async function worker() {
+        while (!stopped && cursor < jobs.length && small(jobs[cursor])) await processJob(cursor++)
+      }
+      while (!stopped && cursor < jobs.length) {
+        if (small(jobs[cursor])) await Promise.all([worker(), worker(), worker()])
+        else await processJob(cursor++)
+      }
+      if (stopped) for (const pending of jobs.slice(cursor)) errors.push(pending)
       const summary = `已完成 ${complete - duplicates} 项` + (duplicates ? `，跳过 ${duplicates} 个重复文件` : '')
       if (errors.length) {
         failed.value = failed.value.concat(errors)
@@ -179,7 +202,6 @@ export function useTransfers(tell: (msg: unknown, target?: FileTarget) => void, 
       tell(e)
     } finally {
       window.clearInterval(meter)
-      source = undefined
       move.value.title = ''
     }
   }

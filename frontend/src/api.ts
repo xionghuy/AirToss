@@ -95,20 +95,37 @@ export function requestID() {
   // LAN HTTP pages don't have crypto.randomUUID().
   return Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
 }
-export function upload(dir: string, sub: string, file: File, id: string, progress: (bytes: number, total: number) => void) {
-  return new Promise<SavedFile>((resolve, reject) => {
+export const smallFileLimit = 8 * 1024 * 1024
+const chunkSize = 4 * 1024 * 1024
+export type UploadProgress = (done: number, total: number, checkpoint?: boolean) => void
+
+// A number is the host's confirmed offset. A saved result (including a replay
+// after a lost final response) is the only signal that the file was published.
+function sendBody(query: URLSearchParams, file: File, id: string, progress: UploadProgress,
+  phase: '' | 'part' | 'probe', offset: number) {
+  return new Promise<SavedFile | number>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', (desktop ? '/api/paste?' : '/api/upload?') + new URLSearchParams({ dir, sub, name: file.name }))
+    if (phase) query.set('phase', phase)
+    xhr.open('POST', (desktop ? '/api/paste?' : '/api/upload?') + query)
     xhr.setRequestHeader('X-AirToss', '1')
-    if (desktop) xhr.setRequestHeader('X-AirToss-Size', String(file.size))
+    if (desktop || phase) xhr.setRequestHeader('X-AirToss-Size', String(file.size))
+    if (phase === 'part') xhr.setRequestHeader('X-AirToss-Offset', String(offset))
     xhr.setRequestHeader('X-AirToss-Transfer', id)
     if (Number.isSafeInteger(file.lastModified) && file.lastModified > 0) {
       xhr.setRequestHeader('X-AirToss-Modified', String(file.lastModified))
     }
-    xhr.upload.onprogress = (e) => progress(e.loaded, file.size)
-    xhr.onerror = () => reject(new Error('网络中断，请重试'))
+    if (phase) xhr.timeout = 90000
+    xhr.upload.onprogress = e => progress(offset + e.loaded, file.size)
+    xhr.onerror = xhr.ontimeout = () => reject(new RequestError(0, '网络中断，请重试'))
     xhr.onabort = () => reject(new Error('传输已中断'))
     xhr.onload = () => {
+      if (phase && xhr.status === 204) {
+        const value = xhr.getResponseHeader('X-AirToss-Offset')
+        const next = Number(value)
+        if (!value || !Number.isSafeInteger(next) || next < 0 || next >= file.size ||
+          (phase === 'part' && next === offset)) return reject(Error('未收到有效的续传进度'))
+        return resolve(next)
+      }
       if (xhr.status !== 200) return reject(new RequestError(xhr.status, xhr.responseText.trim()))
       try {
         resolve({
@@ -120,8 +137,34 @@ export function upload(dir: string, sub: string, file: File, id: string, progres
         reject(new Error('未收到传输确认，请重试'))
       }
     }
-    xhr.send(file)
+    xhr.send(phase === 'probe' ? null : phase === 'part' ? file.slice(offset, offset + chunkSize) : file)
   })
+}
+
+export async function upload(dir: string, sub: string, file: File, id: string, progress: UploadProgress,
+  status: (text: string) => void, readOnly: () => boolean): Promise<SavedFile> {
+  const query = new URLSearchParams({ dir, sub, name: file.name })
+  const resumable = !desktop && file.size > smallFileLimit
+  let offset = 0, retries = 0, probe = resumable
+  while (true) {
+    if (readOnly()) throw new RequestError(403, '当前为只读共享，无法上传')
+    try {
+      const result = await sendBody(query, file, id, progress, !resumable ? '' : probe ? 'probe' : 'part', offset)
+      if (typeof result !== 'number') return result
+      progress(result, file.size, probe || result < offset)
+      if (probe) status(result > 0 ? '续传中' : '')
+      else retries = 0
+      offset = result
+      probe = false
+    } catch (e) {
+      if (!resumable || !(e instanceof RequestError) || (e.status !== 0 && e.status !== 409 && e.status < 500) ||
+        retries >= 3 || readOnly()) throw e
+      status(`等待续传 ${retries + 1}/3`)
+      await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** retries))
+      retries++
+      probe = true
+    }
+  }
 }
 export function size(n: number) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB']

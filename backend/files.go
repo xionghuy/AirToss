@@ -252,43 +252,72 @@ type saveOptions struct {
 	access *writeAccess // Only browser uploads are subject to the share mode.
 }
 
-// The hidden file is never listed or downloadable. Windows Rename is not
-// exclusive; use a hard link to publish without replacing another upload.
+// Keep an unpublished transfer open under its original os.Root. Interrupted
+// browser uploads can retain this stage without re-opening a client-supplied path.
+type stagedFile struct {
+	base, dir, name, tmp string
+	root                 *os.Root
+	file                 *os.File
+	written              int64
+}
+
+func beginSave(base, dir, name string) (*stagedFile, error) {
+	if !validName(name) {
+		return nil, errors.New("该文件名不可用，请重命名")
+	}
+	root, err := directory(base, dir)
+	if err != nil {
+		return nil, errors.New("目标目录不可用")
+	}
+	tmp := ".airtoss-" + rand.Text() + ".part"
+	activeParts.Store(tmp, true)
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		activeParts.Delete(tmp)
+		root.Close()
+		return nil, errors.New("共享目录不可写")
+	}
+	return &stagedFile{base: base, dir: dir, name: name, tmp: tmp, root: root, file: f}, nil
+}
+
+func (stage *stagedFile) discard() {
+	stage.file.Close()
+	stage.root.Remove(stage.tmp)
+	stage.root.Close()
+	activeParts.Delete(stage.tmp)
+}
+
 func save(ctx context.Context, base, rel, name string, src io.Reader, size int64, times fileTimes, opts saveOptions) (savedFile, error) {
 	if opts.access != nil && opts.access.ctx.Err() != nil {
 		return savedFile{}, errReadOnly
 	}
-	if !validName(name) {
-		return savedFile{}, errors.New("该文件名不可用，请重命名")
-	}
-	root, err := directory(base, rel)
+	stage, err := beginSave(base, rel, name)
 	if err != nil {
-		return savedFile{}, errors.New("目标目录不可用")
+		return savedFile{}, err
 	}
-	defer root.Close()
-	tmp := ".airtoss-" + rand.Text() + ".part"
-	activeParts.Store(tmp, true)
-	defer activeParts.Delete(tmp)
-	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if err != nil {
-		return savedFile{}, errors.New("共享目录不可写")
-	}
-	defer root.Remove(tmp)
-	defer f.Close()
+	defer stage.discard()
 	buf := make([]byte, 256*1024)
+	if err := stage.appendBody(ctx, src, size, buf, opts); err != nil {
+		return savedFile{}, err
+	}
+	return stage.publish(ctx, buf, times, opts.access)
+}
+
+func (stage *stagedFile) appendBody(ctx context.Context, src io.Reader, size int64, buf []byte, opts saveOptions) error {
+	f := stage.file
 	var written int64
 	var last time.Time
 	for {
 		if err := ctx.Err(); err != nil {
-			return savedFile{}, err
+			return err
 		}
 		n, readErr := src.Read(buf)
 		if opts.access != nil && opts.access.ctx.Err() != nil {
-			return savedFile{}, errReadOnly
+			return errReadOnly
 		}
 		if n > 0 {
 			if _, err := f.Write(buf[:n]); err != nil {
-				return savedFile{}, errors.New("写入失败，请检查磁盘空间")
+				return errors.New("写入失败，请检查磁盘空间")
 			}
 			written += int64(n)
 			if opts.report != nil && time.Since(last) > 150*time.Millisecond {
@@ -300,16 +329,25 @@ func save(ctx context.Context, base, rel, name string, src io.Reader, size int64
 			break
 		}
 		if readErr != nil {
-			return savedFile{}, errors.New("文件传输中断")
+			return errInterrupted
 		}
 	}
 	if (size >= 0 && written != size) || ctx.Err() != nil {
-		return savedFile{}, errors.New("传输未完成")
+		return errInterrupted
 	}
+	stage.written += written
+	return nil
+}
+
+// Windows Rename is not exclusive. Publish only the fully received file, using
+// the same duplicate detection, timestamps and collision rules for every source.
+func (stage *stagedFile) publish(ctx context.Context, buf []byte, times fileTimes, access *writeAccess) (savedFile, error) {
+	base, rel, name := stage.base, stage.dir, stage.name
+	root, tmp, f, written := stage.root, stage.tmp, stage.file, stage.written
 	lock := &publishLocks[written%int64(len(publishLocks))]
 	lock.Lock()
 	defer lock.Unlock()
-	duplicate := duplicateName(ctx, root, f, name, written, buf, opts.access)
+	duplicate := duplicateName(ctx, root, f, name, written, buf, access)
 	ext := path.Ext(name)
 	if duplicate == "" {
 		preserveTimes(f, written, strings.ToLower(ext), times)
@@ -317,10 +355,10 @@ func save(ctx context.Context, base, rel, name string, src io.Reader, size int64
 	if err := f.Close(); err != nil || ctx.Err() != nil {
 		return savedFile{}, errors.New("传输未完成")
 	}
-	if opts.access != nil {
-		opts.access.mu.RLock()
-		defer opts.access.mu.RUnlock()
-		if opts.access.ctx.Err() != nil {
+	if access != nil {
+		access.mu.RLock()
+		defer access.mu.RUnlock()
+		if access.ctx.Err() != nil {
 			return savedFile{}, errReadOnly
 		}
 	}
@@ -332,7 +370,7 @@ func save(ctx context.Context, base, rel, name string, src io.Reader, size int64
 		if i > 0 {
 			dst = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ext), i, ext)
 		}
-		err = root.Link(tmp, dst)
+		err := root.Link(tmp, dst)
 		if err == nil {
 			return describeSaved(base, rel, dst, false), nil
 		}

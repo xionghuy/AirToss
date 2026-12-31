@@ -1,0 +1,89 @@
+package main
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestUploadCheckpoints(t *testing.T) {
+	base := t.TempDir()
+	s := newShare(Config{Folder: base, PINMode: pinNone}, "PC", func() {}, func(string) {})
+	defer s.close()
+	s.log = openTransferLog(t.TempDir(), nil)
+	s.sessions["a"] = newSession(Device{"one", "iPhone"})
+	s.sessions["b"] = newSession(Device{"two", "iPhone 2"})
+	notices := 0
+	s.uploaded = func(string) { notices++ }
+	handler := s.handler(assets, "test")
+	send := func(owner, id, name, body string, offset, length, code int, wantOffset string) *httptest.ResponseRecorder {
+		t.Helper()
+		phase := "part"
+		if offset < 0 {
+			phase = "probe"
+		}
+		r := httptest.NewRequest("POST", "http://test/api/upload?name="+name+"&phase="+phase, strings.NewReader(body))
+		r.ContentLength = int64(length)
+		r.AddCookie(&http.Cookie{Name: "airtoss", Value: owner})
+		r.Header.Set("X-AirToss", "1")
+		r.Header.Set("X-AirToss-Transfer", id)
+		r.Header.Set("X-AirToss-Size", "12")
+		r.Header.Set("X-AirToss-Modified", "1653472650123")
+		r.Header.Set("X-AirToss-Offset", strconv.Itoa(offset))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != code || w.Header().Get("X-AirToss-Offset") != wantOffset {
+			t.Fatalf("%s@%d: HTTP %d offset=%s body=%s", name, offset, w.Code, w.Header().Get("X-AirToss-Offset"), w.Body.String())
+		}
+		return w
+	}
+	send("a", "job", "film.bin", "", -1, 0, 204, "0")
+	send("a", "job", "film.bin", "abcd", 0, 4, 204, "4")
+	send("a", "job", "film.bin", "xx", 4, 4, 400, "") // body interrupted mid-chunk
+	send("a", "job", "film.bin", "", -1, 0, 204, "4")
+	send("b", "job", "film.bin", "", -1, 0, 204, "0")
+	send("a", "job", "other.bin", "efgh", 4, 4, 400, "")
+	send("a", "job", "film.bin", "abcd", 0, 4, 204, "4") // stale retry
+	send("a", "job", "film.bin", "ijkl", 8, 4, 204, "4") // skipped bytes
+	send("a", "job", "film.bin", "nope", 10, 4, 400, "")
+	if items, err := listing(base, "iPhone"); err != nil || len(items) != 0 || len(s.log.items) != 0 || notices != 0 {
+		t.Fatal("partial transfer became visible", items, err)
+	}
+	send("a", "job", "film.bin", "efgh", 4, 4, 204, "8")
+	send("a", "job", "film.bin", "ijkl", 8, 4, 200, "")
+	send("a", "job", "film.bin", "", -1, 0, 200, "") // lost completion acknowledgement
+	send("a", "job", "film.bin", "ijkl", 8, 4, 200, "")
+	path := filepath.Join(base, "iPhone", "film.bin")
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, []byte("abcdefghijkl")) || notices != 1 || len(s.log.items) != 1 || s.log.items[0].Bytes != 12 {
+		t.Fatal(string(got), err, notices, s.log.items)
+	}
+	if st, err := os.Stat(path); err != nil || st.ModTime().UnixMilli() != 1653472650123 {
+		t.Fatal("timestamp lost")
+	}
+	s.setUploadOnly(true)
+	send("a", "copy", "again.bin", "abcd", 0, 4, 204, "4")
+	for _, out := range []*httptest.ResponseRecorder{send("a", "copy", "again.bin", "efghijkl", 4, 8, 200, ""), send("a", "copy", "again.bin", "", -1, 0, 200, "")} {
+		if strings.TrimSpace(out.Body.String()) != `"again.bin"` || out.Header().Get("X-AirToss-Duplicate") != "" || out.Header().Get("X-AirToss-Dir") != "" {
+			t.Fatal("duplicate leaked in upload-only mode")
+		}
+	}
+	if len(s.log.items) != 2 || s.log.items[0].Result != "已跳过重复" || notices != 1 {
+		t.Fatal(s.log.items)
+	}
+	send("a", "later", "new.bin", "abcd", 0, 4, 204, "4")
+	s.setReadOnly(true)
+	send("a", "later", "new.bin", "", -1, 0, 403, "")
+	s.setReadOnly(false)
+	send("a", "later", "new.bin", "", -1, 0, 204, "0")
+	send("a", "later", "new.bin", "abcd", 0, 4, 204, "4")
+	s.close()
+	if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 1 || files[0].Name() != "film.bin" {
+		t.Fatal("partial files left behind", files, err)
+	}
+}

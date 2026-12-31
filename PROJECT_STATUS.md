@@ -1,14 +1,14 @@
 # AirToss 项目现状
 
-版本：1.27 · 更新日期：2026-12-31 · 原名：LanFly · 目标平台：Windows x64
+版本：1.28 · 更新日期：2026-12-31 · 原名：LanFly · 目标平台：Windows x64
 
 **AirToss 已有可运行的桌面程序。** 一台 Windows 电脑开启共享，其他电脑和手机通过浏览器扫码或输入地址，即可浏览和下载文件、与主机互发文字。主机可随时切换可读写、仅只读、仅上传。访问端无需安装应用。共享服务、文件和消息都由这台电脑管理，无需云端服务。
 
-按 [README](README.md) 构建后，程序位于 `build/bin/AirToss-1.27.exe`。Windows 托盘、隐藏窗口后下载、共享权限切换、文件传输和消息流程已有测试覆盖。iPhone 键盘、主题和已读提醒通过了移动端浏览器模拟测试，仍需在真机 Safari 上复核。
+按 [README](README.md) 构建后，程序位于 `build/bin/AirToss-1.28.exe`。Windows 托盘、隐藏窗口后下载、共享权限切换、文件传输和消息流程已有测试覆盖。iPhone 键盘、主题和已读提醒通过了移动端浏览器模拟测试，仍需在真机 Safari 上复核。
 
 ## 1. 运行与退出
 
-1. 打开 `AirToss-1.27.exe`，确认共享目录。每次启动时窗口尺寸为 820 × 590，与可拖动缩小的下限一致。默认目录为 EXE 旁的 `共享文件`。升级前请退出旧版，已有的便携配置会保留。原默认目录 `%USERPROFILE%\Documents\AirToss` 的文件不搬移。
+1. 打开 `AirToss-1.28.exe`，确认共享目录。每次启动时窗口尺寸为 820 × 590，与可拖动缩小的下限一致。默认目录为 EXE 旁的 `共享文件`。升级前请退出旧版，已有的便携配置会保留。原默认目录 `%USERPROFILE%\Documents\AirToss` 的文件不搬移。
 2. 左侧依次为启停、时长和权限，右侧扫码卡片下方可选 PIN 模式。点击「开启共享」后，顶部「共享已开启」右侧显示等待连接、设备名或在线数量。程序分别监听物理 WLAN 和以太网网卡的私有 IPv4 地址，端口固定为 `53721`。优先显示 WLAN 地址，可切换地址、二维码和复制目标。点击二维码放大后，在大图上右键选择「复制二维码」，可复制当前地址的二维码图片。图片保留扫码白边。启用 PIN 时，白边下方显示当前 4 位 PIN 码；无需 PIN 时只复制二维码。
 3. 其他设备扫码或访问 `http://<主机IP>:53721/`。开启共享后每 3 秒检查网卡地址，按差异增减监听，保留有效连接、PIN、会话、消息和原到期时间。全部地址失效时等待恢复，仍可停止共享。地址改变后手机需重新扫码。不同网段需要路由可达，排查步骤见 [README](README.md)。
 
@@ -39,6 +39,7 @@
 - **浏览器端**可浏览子目录、返回上级、下载文件、预览图片。手机滑动切换同一目录的图片，批量选择时实时统计数量和原文件总大小。ZIP 支持当前目录的 1–2000 个普通文件，或单个文件夹及所有可见子项，包含空目录。登录设备凭一分钟内有效的单次凭据下载流式 ZIP。主机先根据文件清单、文件大小、目录和 ZIP 元数据计算完整长度，再按清单流式发送，不生成临时压缩包。网页没有删除文件的入口或接口。
 - **保存规则**：先流式写入临时文件，传输完成后再以正式文件名发布。对目标目录内的同大小文件逐段比较，内容相同则保留原件并记录「已跳过重复」，同名但内容不同则自动编号。重复文件不触发收件通知。对同大小 QuickTime MOV，仅在两份文件的结构和字段位置匹配时，忽略电影、轨道和媒体头中的创建 / 修改时间，以及已识别的首个 AVC 附加信息中的导出字段。其余数据仍按字节核对。列表按修改时间倒序排列。Windows 监控共享目录及子目录，合并 300 毫秒内的变化；不支持系统监控的卷可手动刷新。
 - **缩略图**：视频通过 Windows Media Foundation 按需提取画面，返回小图和可用的时长，不计入下载；不支持解码时保留视频图标。JPEG、PNG、GIF、WebP、BMP 按需生成 128×128 的 JPEG 列表图，最多同时解码 2 张，内存中保留最多 256 项。超过 64 MiB、3200 万像素或无法解码时显示图标。预览和下载保持原文件。
+- **并发和续传**：浏览器按选择顺序调度，连续小文件（≤ 8 MiB）最多并发 3 个；遇到大文件、空目录或主机导入时先等待当前任务完成。大文件每次用 `File.slice` 发送最多 4 MiB，按会话和传输编号查询已确认字节，短暂断网后以 1、2、4 秒间隔重试。断在半片时回滚，只在全文件到齐后去重、保留时间、发布及通知。会话内最多保留 64 个未完成断点，空闲 30 分钟后清理；断开设备、只读或停止共享清除相应断点。刷新页面后不复用之前的任务。下载仍由浏览器接管。
 - **提醒与重试**：成功导入或上传后在界面提示；主机收到连续上传后合并提醒，并尝试发送 Windows 通知。失败记录仅保存在当前页面，重试沿用原目标目录。服务按设备和传输编号记录最近的成功上传（最多 1024 项），避免响应丢失后重复保存。
 - **时间信息**：新导入的照片优先用 EXIF 拍摄时间作为 Windows 创建时间；视频优先读取录制时间，再尝试容器时间。修改时间优先采用原文件或浏览器提供的时间。缺失时尝试其他可用时间，均不可用时保留接收时的系统时间。程序不重写媒体内容，也不回填旧文件。
 - **iPhone 保存照片**：点击「存相册」打开原图，再长按选择「存储到照片」。也可下载到「文件」。当前不是无交互写入系统相册；实际预览和保存能力取决于浏览器支持的格式。
@@ -82,6 +83,7 @@
 | [files.go](backend/files.go) | 共享目录访问、文件列表、下载预览、临时文件与重名处理。 |
 | [events_windows.go](backend/events_windows.go) | 递归监控目录、合并刷新和接收通知、临时共享定时器。 |
 | [clipboard_windows.go](backend/clipboard_windows.go) | 读取资源管理器复制的文件和文件夹路径，交由主机导入队列处理。 |
+| [resume.go](backend/resume.go) · [resume_test.go](backend/resume_test.go) | 分片校验、断点与临时文件生命周期、断线和权限切换测试。 |
 | [transfer.go](backend/transfer.go) · [transfers.ts](frontend/src/transfers.ts) | 访客写入权限、传输中止、文件夹展开、传输队列、失败重试和上传去重。 |
 | [movie_duplicate.go](backend/movie_duplicate.go) · [movie_duplicate_test.go](backend/movie_duplicate_test.go) | 识别 iPhone 重复导出 MOV 的字段差异，验证音视频内容和拍摄信息变化时保留两份。 |
 | [archive.go](backend/archive.go) · [thumbnail.go](backend/thumbnail.go) | ZIP 下载凭据、流式打包及图片缩略图缓存。 |
@@ -91,7 +93,7 @@
 | [PhotoViewer.vue](frontend/src/PhotoViewer.vue) · [ChoicePicker.vue](frontend/src/ChoicePicker.vue) | 手机原图预览、左右滑动、iPhone 保存引导、下拉菜单。时长、权限和 PIN 模式只显示文字，以底色和加粗文字标记选中项。 |
 | [style.css](frontend/src/style.css) · [dark.css](frontend/src/dark.css) | 双栏布局、移动端适配及深色主题。 |
 
-浏览器主要接口：`POST /api/login` 建立会话，`GET /api/state` 获取状态，`/api/live` 建立 WebSocket，`GET /api/files` 浏览目录，`GET /api/file` 预览、下载或请求缩略图（`thumb=1`），`POST /api/folder` 创建目录，`POST /api/upload` 上传，`POST /api/archive` 创建下载凭据，`GET /api/archive` 下载 ZIP，`POST /api/message` 发送文字。
+浏览器主要接口：`POST /api/login` 建立会话，`GET /api/state` 获取状态，`/api/live` 建立 WebSocket，`GET /api/files` 浏览目录，`GET /api/file` 预览、下载或请求缩略图（`thumb=1`），`POST /api/folder` 创建目录，`POST /api/upload` 上传（`phase=probe` 查询进度，`phase=part` 发送分片），`POST /api/archive` 创建下载凭据，`GET /api/archive` 下载 ZIP，`POST /api/message` 发送文字。
 
 `Desktop.SetAccess` 保存权限后通过 `state` 通知所有访客。只读时，已登录访客的 `POST /api/upload` 和 `POST /api/folder` 返回 403。每次恢复读写都会分配新的写权限，创建目录和发布文件前会再次核对，旧上传不会随之恢复。仅上传时 `/api/files`、`/api/file`、`/api/archive` 返回 403，已有的读取请求被取消。
 

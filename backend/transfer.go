@@ -155,6 +155,7 @@ func (s *share) setReadOnly(readOnly bool) {
 		s.writes.cancel()
 		s.writes.mu.Unlock()
 		s.writes = nil
+		s.dropPaused("")
 	} else if !readOnly && s.writes == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		s.writes = &writeAccess{ctx: ctx, cancel: cancel}
@@ -204,79 +205,95 @@ func (s *share) replyUpload(w http.ResponseWriter, name string, file savedFile) 
 
 type uploadResult struct {
 	savedFile
-	at time.Time
+	at      time.Time
+	pending *partialUpload // nil with an empty Name means a request owns this slot
 }
 
-// Retain recent successes across a lost HTTP response. Only the first request
-// with a given device and transfer ID is allowed to publish the file.
-func (s *share) upload(w http.ResponseWriter, r *http.Request, device Device, access *writeAccess) {
+// A transfer ID covers the whole file, not an individual request. A retry
+// after a lost final response replays the original result without logging twice.
+func (s *share) upload(w http.ResponseWriter, r *http.Request, visitor *session, access *writeAccess) {
+	device := visitor.Device
 	q := r.URL.Query()
-	dir, name := q.Get("dir"), q.Get("name")
+	name := q.Get("name")
+	dir := uploadDirectory(device.Name, q.Get("dir"), q.Get("sub"))
 	key := uploadKey{device.ID, r.Header.Get("X-AirToss-Transfer")}
 	if !validName(name) || len(key.id) > 80 {
 		http.Error(w, "文件名或传输编号无效", 400)
 		return
 	}
+	spec, err := parseUpload(r, dir, name, key.id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var part *partialUpload
 	if key.id != "" {
-		s.mu.Lock()
-		if prev := s.uploads[key]; prev != nil {
-			stored := prev.savedFile
-			s.mu.Unlock()
-			if stored.Name == "" {
-				http.Error(w, "文件仍在传输，请稍后重试", 409)
-			} else {
-				s.replyUpload(w, name, stored)
-			}
+		var ok bool
+		part, ok = s.claimUpload(w, key, spec, access)
+		if !ok {
 			return
 		}
-		if len(s.uploads) >= 1024 {
-			var oldest uploadKey
-			var at time.Time
-			for k, v := range s.uploads {
-				if v.Name != "" && (at.IsZero() || v.at.Before(at)) {
-					oldest, at = k, v.at
-				}
-			}
-			if at.IsZero() {
-				s.mu.Unlock()
-				http.Error(w, "传输任务过多", 429)
-				return
-			}
-			delete(s.uploads, oldest)
-		}
-		s.uploads[key] = &uploadResult{}
-		s.mu.Unlock()
 	}
-	dir = uploadDirectory(device.Name, dir, q.Get("sub"))
-	err := access.createFolder(s.base, dir)
+	// Interrupt a blocked body read on permission changes, including a switch
+	// back to writable while an old request is still winding down.
+	done := make(chan struct{})
+	stop := context.AfterFunc(access.ctx, func() {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		close(done)
+	})
+	if part == nil {
+		err = access.createFolder(s.base, dir)
+	}
 	var stored savedFile
 	if err == nil {
-		times := uploadTimes(r.Header.Get("X-AirToss-Modified"))
-		// Interrupt a blocked body read as well as active transfers. Wait for
-		// the callback before returning the response writer to net/http.
-		done := make(chan struct{})
-		stop := context.AfterFunc(access.ctx, func() {
-			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
-			close(done)
-		})
-		stored, err = save(r.Context(), s.base, dir, name, r.Body, r.ContentLength, times, saveOptions{access: access})
-		if !stop() {
-			<-done
-		}
-		if err != nil && access.ctx.Err() != nil {
-			err = errReadOnly
+		if spec.chunked {
+			if part == nil {
+				var stage *stagedFile
+				stage, err = beginSave(s.base, dir, name)
+				if err == nil {
+					part = &partialUpload{info: spec.info, stage: stage}
+				}
+			}
+			if err == nil {
+				stored, err = part.receive(r, visitor, access)
+			}
+		} else {
+			stored, err = save(r.Context(), s.base, dir, name, r.Body, r.ContentLength, uploadTimes(spec.info.modified), saveOptions{access: access})
 		}
 	}
+	if !stop() {
+		<-done
+	}
+	if err != nil && access.ctx.Err() != nil {
+		err = errReadOnly
+	}
 	if key.id != "" {
+		// Keep only confirmed bytes. A disconnected sender can query the offset
+		// even if the response to its previous chunk never arrived.
+		if part != nil && stored.Name == "" && (err == nil || errors.Is(err, errInterrupted)) {
+			offset := part.stage.written
+			if s.parkUpload(key, part, visitor, access) {
+				if err != nil {
+					writeError(w, err)
+				} else {
+					replyOffset(w, offset)
+				}
+				return
+			}
+			err = errReadOnly
+		}
+		if part != nil {
+			part.stage.discard()
+		}
 		s.mu.Lock()
 		if err != nil {
 			delete(s.uploads, key)
 		} else {
-			s.uploads[key] = &uploadResult{stored, time.Now()}
+			s.uploads[key] = &uploadResult{savedFile: stored, at: time.Now()}
 		}
 		s.mu.Unlock()
 	}
-	s.log.saved("上传", device.Name, name, stored, r.ContentLength, err)
+	s.log.saved("上传", device.Name, name, stored, spec.info.size, err)
 	if err != nil {
 		writeError(w, err)
 		return

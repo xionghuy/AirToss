@@ -186,6 +186,7 @@ func (d *Desktop) Disconnect(id string) error {
 		s.mu.Unlock()
 		return errors.New("设备已离线")
 	}
+	s.dropPaused(id)
 	for _, session := range s.sessions {
 		if session.ID == id {
 			session.cancel()
@@ -537,7 +538,7 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 				return
 			}
 			if r.URL.Path == "/api/upload" {
-				s.upload(w, r, d, access)
+				s.upload(w, r, visitor, access)
 				return
 			}
 			q := r.URL.Query()
