@@ -911,6 +911,9 @@ nav {
     width: 45px;
     height: 45px;
   }
+  .composer {
+    flex: none;
+  }
   .composer textarea {
     font-size: 16px;
   }
@@ -918,7 +921,7 @@ nav {
     visibility: hidden;
   }
   .composer button {
-    min-height: 39px;
+    min-height: 44px;
   }
   .toast {
     width: max-content;
@@ -948,5 +951,43 @@ nav {
   .mobileUpload {
     min-height: 38px;
     margin: 4px 0;
+  }
+}
+/* Keyboard overlays do not always change the height used by media queries. */
+@media (max-width: 790px), (pointer: coarse) {
+  .guest[data-compact] .host {
+    display: none;
+  }
+  .guest[data-compact] header {
+    height: 42px;
+  }
+  .guest[data-compact] nav {
+    height: 40px;
+  }
+  .guest[data-short] header,
+  .guest[data-short] .composer small,
+  .guest[data-short] .messages .empty svg {
+    display: none;
+  }
+  .guest[data-short] .messages {
+    margin: 4px 0;
+  }
+  .guest[data-short] .messages .empty {
+    min-height: 0;
+  }
+  .guest[data-short] .composer {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 8px 6px 12px;
+  }
+  .guest[data-short] .composer textarea {
+    min-width: 0;
+    min-height: 0;
+    height: 48px;
+  }
+  .guest[data-short] .composer button {
+    min-height: 44px;
+    white-space: nowrap;
   }
 }

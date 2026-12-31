@@ -228,6 +228,45 @@ function suspend() {
   clearTimeout(retry)
   retry = window.setTimeout(() => connect(), 2500)
 }
+
+// Some Android browsers shrink only the visual viewport for their toolbar or keyboard.
+function fitGuestViewport() {
+  const viewport = window.visualViewport
+  let frame = 0
+  let lastHeight = 0
+  function fit() {
+    frame = 0
+    const page = shell.value
+    if (!page || (viewport && viewport.scale > 1.01)) return // Preserve pinch zoom.
+    const height = Math.floor(Math.min(
+      document.documentElement.clientHeight, window.innerHeight, viewport?.height || window.innerHeight,
+    ))
+    if (height <= 0 || height === lastHeight) return
+    lastHeight = height
+    const pane = messages.value
+    const atBottom = pane && pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 2
+    page.style.maxHeight = `${height}px`
+    page.toggleAttribute('data-compact', height <= 560)
+    page.toggleAttribute('data-short', height <= 340)
+    if (pane && atBottom) pane.scrollTop = pane.scrollHeight
+  }
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(fit)
+  }
+  fit()
+  window.addEventListener('resize', schedule)
+  window.addEventListener('pageshow', schedule)
+  viewport?.addEventListener('resize', schedule)
+  viewport?.addEventListener('scroll', schedule)
+  return () => {
+    cancelAnimationFrame(frame)
+    window.removeEventListener('resize', schedule)
+    window.removeEventListener('pageshow', schedule)
+    viewport?.removeEventListener('resize', schedule)
+    viewport?.removeEventListener('scroll', schedule)
+  }
+}
+let stopFitting: (() => void) | undefined
 let stopRestoring: (() => void) | undefined
 function restoreAfterKeyboard() {
   stopRestoring?.()
@@ -282,6 +321,7 @@ function endChatInput() {
   restoreAfterKeyboard()
 }
 onUnmounted(() => {
+  stopFitting?.()
   stopRestoring?.()
   window.visualViewport?.removeEventListener('resize', checkChatKeyboard)
 })
@@ -530,6 +570,7 @@ onMounted(async () => {
       waiting.value = false
     }
   } else {
+    if (!ios) stopFitting = fitGuestViewport()
     try {
       lastRead.value = localStorage.getItem(readKey) ?? ''
     } catch {
