@@ -107,30 +107,45 @@ func listing(base, rel string) ([]Entry, error) {
 	return result, nil
 }
 
-func serveFile(base string, w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	name := q.Get("name")
+func openSharedFile(base, dir, name string) (*os.File, fs.FileInfo, error) {
 	if !validName(name) {
-		http.NotFound(w, r)
-		return
+		return nil, nil, fs.ErrNotExist
 	}
-	root, err := directory(base, q.Get("dir"))
+	root, err := directory(base, dir)
 	if err != nil {
-		http.NotFound(w, r)
-		return
+		return nil, nil, err
 	}
 	defer root.Close()
 	st, err := root.Lstat(name)
 	if err != nil || isReparse(st) || !st.Mode().IsRegular() {
-		http.NotFound(w, r)
-		return
+		return nil, nil, fs.ErrNotExist
 	}
 	f, err := root.Open(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err = f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, fs.ErrNotExist
+	}
+	return f, st, nil
+}
+
+func serveFile(base string, w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f, st, err := openSharedFile(base, q.Get("dir"), q.Get("name"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer f.Close()
+	serveOpenedFile(w, r, f, st)
+}
+
+func serveOpenedFile(w http.ResponseWriter, r *http.Request, f *os.File, st fs.FileInfo) {
+	q := r.URL.Query()
+	name := q.Get("name")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("Cache-Control", "private, no-store")

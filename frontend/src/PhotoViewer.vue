@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tagDownload } from './api'
 import { ref } from 'vue'
 import { Download, Hand, LoaderCircle, X } from 'lucide-vue-next'
 
@@ -42,7 +43,7 @@ const status = ref<'loading' | 'ready' | 'error'>('loading')
     </div>
     <div class="actions">
       <p v-if="ios && status === 'ready'" class="row"><Hand :size="18" />长按图片，选择「存储到照片」</p>
-      <a :href="downloadUrl" :download="name"><Download :size="15" />{{ ios ? '下载到「文件」' : '下载原图' }}</a>
+      <a :href="downloadUrl" :download="name" @click="tagDownload"><Download :size="15" />{{ ios ? '下载到「文件」' : '下载原图' }}</a>
     </div>
   </div>
 </template>

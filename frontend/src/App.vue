@@ -57,6 +57,8 @@ import {
   fileTime,
   size,
   requestID,
+  downloadURL,
+  tagDownload,
 } from './api'
 
 const displayVersion = version.split('.').slice(0, 2).join('.')
@@ -859,7 +861,7 @@ function openEntry(f: Entry) {
   else if (useDownloadDialog) {
     pendingDownload.value = f
     nextTick(() => downloadDialog.value?.showModal())
-  } else location.assign(href(f))
+  } else location.assign(downloadURL(href(f)))
 }
 async function send() {
   const value = text.value
@@ -1323,6 +1325,7 @@ onMounted(async () => {
                 :class="{ savePhoto: expandedFile === f.name }"
                 :href="href(f)"
                 :download="f.name"
+                @click="tagDownload"
                 :aria-label="'下载 ' + f.name"
               >
                 <template v-if="expandedFile === f.name">下载</template>
@@ -1419,7 +1422,7 @@ onMounted(async () => {
             class="primary grow"
             :href="href(pendingDownload)"
             :download="pendingDownload.name"
-            @click="downloadDialog?.close()"
+            @click="tagDownload($event); downloadDialog?.close()"
           ><Download :size="16" />下载</a>
         </div>
       </div>

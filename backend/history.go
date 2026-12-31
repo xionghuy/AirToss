@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,15 +14,17 @@ import (
 const historyLimit = 100
 
 type Transfer struct {
-	Time   int64  `json:"time"`
-	Kind   string `json:"kind"`
-	Peer   string `json:"peer"`
-	Name   string `json:"name"`
-	Bytes  int64  `json:"bytes"`
-	Total  int64  `json:"total,omitempty"` // Full file size, when known for a download.
-	Result string `json:"result"`
-	Dir    string `json:"dir,omitempty"`
-	FileID string `json:"fileID,omitempty"`
+	// Only in memory: a late range can replace an earlier partial result.
+	downloadID string
+	Time       int64  `json:"time"`
+	Kind       string `json:"kind"`
+	Peer       string `json:"peer"`
+	Name       string `json:"name"`
+	Bytes      int64  `json:"bytes"`
+	Total      int64  `json:"total,omitempty"` // Full file size, when known for a download.
+	Result     string `json:"result"`
+	Dir        string `json:"dir,omitempty"`
+	FileID     string `json:"fileID,omitempty"`
 }
 
 func (t *Transfer) checkCompletion() {
@@ -64,6 +67,9 @@ func (l *transferLog) add(t Transfer) {
 		return
 	}
 	l.mu.Lock()
+	if t.downloadID != "" {
+		l.items = slices.DeleteFunc(l.items, func(old Transfer) bool { return old.downloadID == t.downloadID })
+	}
 	t.Time = time.Now().UnixMilli()
 	l.items = append([]Transfer{t}, l.items[:min(len(l.items), historyLimit-1)]...)
 	l.unsaved = l.save(l.items) != nil

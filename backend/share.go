@@ -87,6 +87,7 @@ type share struct {
 	uploaded        func(string)
 	archives        map[string]archiveRequest
 	uploads         map[uploadKey]*uploadResult
+	downloads       map[downloadKey]*downloadGroup
 	writes          *writeAccess
 	reads           context.Context
 	cancelReads     context.CancelFunc
@@ -119,6 +120,7 @@ func (s *share) setUploadOnly(enabled bool) {
 		s.cancelReads()
 		s.reads, s.cancelReads = nil, nil
 		clear(s.archives)
+		s.finishIdleDownloads("")
 	} else if !enabled && s.reads == nil {
 		s.reads, s.cancelReads = context.WithCancel(context.Background())
 	}
@@ -194,6 +196,7 @@ func (d *Desktop) Disconnect(id string) error {
 		return errors.New("设备已离线")
 	}
 	s.dropPaused(id)
+	s.finishIdleDownloads(id)
 	delete(s.shortages, id)
 	for _, session := range s.sessions {
 		if session.ID == id {
@@ -479,6 +482,13 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 		if draining {
 			switch r.URL.Path {
 			case "/api/state", "/api/live", "/api/upload", "/api/upload-progress", "/api/cancel":
+			case "/api/file":
+				// Only a range belonging to an admitted download may continue.
+				q := r.URL.Query()
+				if r.Method != "GET" || q.Get("dl") == "" || q.Get("preview") == "1" || q.Get("thumb") == "1" || !validName(q.Get("name")) {
+					expiredRequest(w)
+					return
+				}
 			default:
 				expiredRequest(w)
 				return
@@ -550,7 +560,7 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 				serveFile(s.base, w, r)
 				return
 			}
-			s.download(w, r, d.Name, q.Get("name"), func(out http.ResponseWriter) { serveFile(s.base, out, r) })
+			s.downloadFile(w, r, d)
 		case "POST /api/archive":
 			s.prepareArchive(w, r, d.ID)
 		case "GET /api/archive":

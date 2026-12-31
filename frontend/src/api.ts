@@ -108,6 +108,17 @@ export function requestID() {
   // LAN HTTP pages don't have crypto.randomUUID().
   return Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
 }
+// Create the ID at activation, never at render time. The download manager
+// reuses this URL for its probe, parallel ranges and retries.
+export function downloadURL(href: string) {
+  const url = new URL(href, location.href)
+  url.searchParams.set('dl', requestID())
+  return url.href
+}
+export function tagDownload(event: MouseEvent) {
+  const link = event.currentTarget as HTMLAnchorElement
+  link.href = downloadURL(link.href)
+}
 export const smallFileLimit = 8 * 1024 * 1024
 const chunkSize = (ios ? 1 : 4) * 1024 * 1024
 export type UploadProgress = (done: number, total: number, checkpoint?: boolean) => void
