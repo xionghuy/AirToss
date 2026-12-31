@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="flight" viewBox="0 0 870 202" aria-hidden="true">
+<defs>
+<linearGradient id="fold1" x1=".2" y1="0" x2=".9" y2=".5"><stop stop-color="#73c8ff"/><stop offset="1" stop-color="#4486fa"/></linearGradient>
+<linearGradient id="fold2" x1="0" y1="0" x2=".45" y2=".9"><stop stop-color="#398aff"/><stop offset="1" stop-color="#1553e3"/></linearGradient>
+<linearGradient id="fold3" x1=".3" y1=".9" x2=".8" y2=".2"><stop stop-color="#438cff"/><stop offset="1" stop-color="#7bcfff"/></linearGradient>
+<linearGradient id="swoosh"><stop stop-color="#93bffa" stop-opacity="0"/><stop offset=".4" stop-color="#93bffa"/><stop offset="1" stop-color="#589bf7"/></linearGradient>
+</defs>
+<path d="M310 202Q559 110 659 140T870 96V202" fill="#cfE4ff" opacity=".6"/>
+<path d="M321 210Q523 141 599 174T870 110V205" fill="#bdd9ff" opacity=".6"/>
+<path d="M294 173C398 191 492 156 459 122S401 190 507 102" stroke="url(#swoosh)" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-dasharray="6 7"/>
+<g transform="rotate(6 536 83)">
+<path d="M474 82 593 28 551 137 525 106 507 123 501 94Z" fill="url(#fold1)"/>
+<path d="m501 94 92-66-73 75-13 20z" fill="#cceaff"/>
+<path d="m507 123 13-20 18-3z" fill="url(#fold2)"/>
+<path d="m520 103 73-75-42 109z" fill="url(#fold3)"/>
+</g>
+<path fill="white" opacity=".94" d="M458 34q0 12 12 12-12 0-12 12 0-12-12-12 12 0 12-12M616 92q0 10 10 10-10 0-10 10 0-10-10-10 10 0 10-10"/>
+<circle cx="500" cy="30" r="3.3" fill="white"/><circle cx="595" cy="142" r="3" fill="white"/>
+</svg>

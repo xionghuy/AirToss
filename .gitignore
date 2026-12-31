@@ -1,0 +1,15 @@
+# Dependencies and generated files
+/frontend/node_modules/
+/frontend/dist/
+/build/bin/
+/*.exe
+*.syso
+
+# Local design drafts, test fixtures and settings
+/design/
+/.test/
+/.openidea/
+*.log
+.env
+.env.*
+!.env.example
