@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -20,12 +19,9 @@ type visitorBook struct {
 }
 
 func loadVisitors(dir string) visitorBook {
-	b := visitorBook{path: filepath.Join(dir, ".airtoss-devices.json")}
-	data, _ := os.ReadFile(b.path)
-	if json.Unmarshal(data, &b.names) != nil {
-		b.names = nil
-	}
-	return b
+	path := filepath.Join(dir, configName)
+	doc, err := readDocument(path)
+	return visitorBook{path: path, names: doc.Devices, unsaved: err != nil}
 }
 
 // Called under s.mu after PIN verification. Never reuse an existing folder for
@@ -73,7 +69,7 @@ func (s *share) visitorName(r *http.Request) (string, string) {
 }
 
 func (book *visitorBook) persist() {
-	book.unsaved = book.path != "" && writeJSON(book.path, book.names) != nil
+	book.unsaved = book.path != "" && updateDocument(book.path, func(doc *configDocument) { doc.Devices = book.names }) != nil
 }
 
 // Keep the selected relative path and dropped folder structure under the

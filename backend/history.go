@@ -1,10 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -41,41 +39,24 @@ type transferLog struct {
 	unsaved    bool
 }
 
-// Replace only after a complete write, so unplugging a portable drive mid-write
-// does not truncate the last good settings or history file.
-func writeJSON(path string, v any) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".airtoss-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(v)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
-}
-
 func openTransferLog(dir string, notify func()) *transferLog {
-	l := &transferLog{path: filepath.Join(dir, ".airtoss-history.json"), notify: notify}
-	if b, err := os.ReadFile(l.path); err == nil && json.Unmarshal(b, &l.items) == nil {
+	l := &transferLog{path: filepath.Join(dir, configName), notify: notify}
+	doc, err := readDocument(l.path)
+	l.unsaved = err != nil
+	l.items = doc.History
+	if len(l.items) > 0 {
 		l.items = l.items[:min(len(l.items), historyLimit)]
 		// Older records may already have both byte counts. Do not infer
 		// missing totals from files that could have changed since then.
 		for i := range l.items {
 			l.items[i].checkCompletion()
 		}
-	} else {
-		l.items = nil
 	}
 	return l
+}
+
+func (l *transferLog) save(items []Transfer) error {
+	return updateDocument(l.path, func(doc *configDocument) { doc.History = items })
 }
 
 func (l *transferLog) add(t Transfer) {
@@ -85,7 +66,7 @@ func (l *transferLog) add(t Transfer) {
 	l.mu.Lock()
 	t.Time = time.Now().UnixMilli()
 	l.items = append([]Transfer{t}, l.items[:min(len(l.items), historyLimit-1)]...)
-	l.unsaved = writeJSON(l.path, l.items) != nil
+	l.unsaved = l.save(l.items) != nil
 	l.mu.Unlock()
 	if l.notify != nil {
 		l.notify()
@@ -131,7 +112,7 @@ func (d *Desktop) ClearHistory() error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if err := os.Remove(l.path); err != nil && !os.IsNotExist(err) {
+	if err := l.save([]Transfer{}); err != nil {
 		return errors.New("无法清空传输记录，请检查目录权限")
 	}
 	l.items, l.unsaved = nil, false

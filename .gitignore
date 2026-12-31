@@ -11,6 +11,7 @@
 /design/
 /.test/
 /.openidea/
+.airtoss-config.json
 .airtoss-settings.json
 .airtoss-history.json
 .airtoss-devices.json

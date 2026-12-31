@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"embed"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -74,12 +73,11 @@ type Desktop struct {
 	notifications bool
 }
 
-func newDesktop() *Desktop {
+func (d *Desktop) initDesktop() {
 	home, _ := os.UserHomeDir()
 	appdata, _ := os.UserConfigDir()
-	host, _ := os.Hostname()
+	d.host, _ = os.Hostname()
 	exe, _ := os.Executable()
-	d := &Desktop{host: host}
 	if key, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.QUERY_VALUE); err == nil {
 		light, _, err := key.GetIntegerValue("AppsUseLightTheme")
 		key.Close()
@@ -90,7 +88,6 @@ func newDesktop() *Desktop {
 	d.initStorage(home, appdata, dir)
 	d.log = openTransferLog(filepath.Dir(d.cfgFile), func() { wr.EventsEmit(d.ctx, "history") })
 	d.log.savedEvent = func(t Transfer) { wr.EventsEmit(d.ctx, "saved", t) }
-	return d
 }
 
 // Remove only the login command created by a previous release in this folder.
@@ -122,91 +119,11 @@ func defaultConfig(folder string, dark bool) Config {
 	return Config{Folder: folder, PINMode: pinRandom, Dark: dark}
 }
 
-func (d *Desktop) initStorage(home, appdata, dir string) {
-	old := filepath.Join(home, "Documents", appName)
-	d.cfg = defaultConfig(old, d.cfg.Dark)
-	d.cfgFile = filepath.Join(appdata, appName, "settings.json")
-	local := filepath.Join(dir, ".airtoss-settings.json")
-	folder := filepath.Join(dir, "共享文件")
-	if _, err := os.Stat(local); filepath.IsAbs(dir) && err == nil {
-		d.portable, d.cfgFile, d.cfg.Folder = true, local, folder
-		d.loadConfig()
-		if d.cfg.Folder == folder {
-			_ = os.MkdirAll(folder, 0700)
-		}
-		return
-	}
-	// A new portable config inherits only the folder and theme. Keep the full
-	// per-user config for fallback if the portable directory is not writable.
-	d.loadUserSettings(home, appdata)
-	if filepath.IsAbs(dir) {
-		portable := &Desktop{cfg: defaultConfig(d.cfg.Folder, d.cfg.Dark), cfgFile: local, portable: true}
-		if strings.EqualFold(portable.cfg.Folder, old) {
-			portable.cfg.Folder = folder
-		}
-		if (portable.cfg.Folder != folder || os.MkdirAll(folder, 0700) == nil) && portable.saveConfig(portable.cfg) == nil {
-			d.portable, d.cfgFile, d.cfg = true, local, portable.cfg
-			return
-		}
-	}
-	if d.cfg.Folder == old {
-		_ = os.MkdirAll(old, 0700)
-	}
-}
-
-func (d *Desktop) loadUserSettings(home, appdata string) {
-	if _, err := os.Stat(d.cfgFile); !os.IsNotExist(err) {
-		d.loadConfig()
-		return
-	}
-	// Keep existing shares in place, including an old default folder with no saved settings.
-	legacy := &Desktop{cfg: d.cfg, cfgFile: filepath.Join(appdata, "LanFly", "settings.json")}
-	if old := filepath.Join(home, "Documents", "LanFly"); isDirectory(old) && !isDirectory(d.cfg.Folder) {
-		legacy.cfg.Folder = old
-	}
-	legacy.loadConfig()
-	d.cfg = legacy.cfg
-}
-
 func isDirectory(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
 }
 
-func (d *Desktop) loadConfig() {
-	if b, err := os.ReadFile(d.cfgFile); err == nil {
-		var cfg struct {
-			Config
-			LegacyPIN bool `json:"pin"`
-		}
-		cfg.Dark = d.cfg.Dark
-		if json.Unmarshal(b, &cfg) != nil {
-			return
-		}
-		if d.portable && filepath.IsLocal(cfg.Folder) && filepath.Clean(cfg.Folder) != "." {
-			cfg.Folder = filepath.Join(filepath.Dir(d.cfgFile), cfg.Folder)
-		}
-		if filepath.IsAbs(cfg.Folder) && filepath.Dir(cfg.Folder) != cfg.Folder {
-			switch cfg.PINMode {
-			case pinNone, pinFixed, pinRandom:
-			case "":
-				cfg.PINMode = pinNone
-				if cfg.LegacyPIN {
-					cfg.PINMode = pinRandom
-				}
-			default:
-				cfg.PINMode = pinRandom
-			}
-			if cfg.Minutes < 1 || cfg.Minutes > 1440 {
-				cfg.Temporary, cfg.Minutes = false, 0
-			}
-			if cfg.UploadOnly {
-				cfg.ReadOnly = false
-			}
-			d.cfg = cfg.Config
-		}
-	}
-}
 func (d *Desktop) State() LocalState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -252,20 +169,6 @@ func (d *Desktop) Configure(cfg Config) error {
 		d.watchFolder()
 		go cleanTransfers(d.cfg.Folder)
 	}
-	return nil
-}
-
-func (d *Desktop) saveConfig(cfg Config) error {
-	stored := cfg
-	if d.portable {
-		if rel, err := filepath.Rel(filepath.Dir(d.cfgFile), cfg.Folder); err == nil && filepath.IsLocal(rel) && rel != "." {
-			stored.Folder = rel
-		}
-	}
-	if writeJSON(d.cfgFile, stored) != nil {
-		return errors.New("无法保存设置")
-	}
-	d.cfg = cfg
 	return nil
 }
 
@@ -464,8 +367,13 @@ func appOptions(d *Desktop) *options.App {
 		BackgroundColour: options.NewRGB(255, 255, 255),
 		Bind:             []interface{}{d},
 		OnStartup: func(ctx context.Context) {
-			d.ctx = ctx
 			d.mu.Lock()
+			d.ctx = ctx
+			// Wails has acquired the single-instance lock. A second launch must
+			// not migrate files still owned by an older running process.
+			if d.cfg.Folder == "" {
+				d.initDesktop()
+			}
 			d.watchFolder()
 			go cleanTransfers(d.cfg.Folder)
 			d.mu.Unlock()
@@ -501,7 +409,7 @@ func appOptions(d *Desktop) *options.App {
 }
 
 func main() {
-	opts := appOptions(newDesktop())
+	opts := appOptions(&Desktop{})
 	allowWindowActivation(opts.Windows.WindowClassName)
 	err := wails.Run(opts)
 	if err != nil {

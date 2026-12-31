@@ -166,7 +166,7 @@ func (l *transferLog) renamed(t savedFile, next string) {
 		}
 	}
 	if changed {
-		l.unsaved = writeJSON(l.path, l.items) != nil
+		l.unsaved = l.save(l.items) != nil
 	}
 	l.mu.Unlock()
 	if changed && l.notify != nil {
