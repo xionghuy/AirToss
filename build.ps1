@@ -10,6 +10,10 @@ try {
         throw 'Expected matching X.Y.0 package versions and X.Y.0.0 Windows manifest version.'
     }
     $displayVersion = $version -replace '\.0$', ''
+    $output = Join-Path $PSScriptRoot "build\bin\AirToss-$displayVersion.exe"
+    if (Get-Process -Name 'AirToss*' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $output }) {
+        throw "AirToss v$displayVersion is running. Exit it from the tray before rebuilding this version."
+    }
     Write-Host "Building AirToss v$displayVersion"
     if (-not $SkipInstall) {
         npm.cmd ci --prefix frontend --no-audit --no-fund
@@ -21,13 +25,6 @@ try {
     if ($LASTEXITCODE) { throw 'Windows resources failed' }
     go -C backend test ./...
     if ($LASTEXITCODE) { throw 'Tests failed' }
-    $output = Join-Path $PSScriptRoot 'build\bin\AirToss.exe'
-    $running = @(Get-Process -Name 'AirToss*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path)
-    if ($running -contains $output) {
-        $output = Join-Path $PSScriptRoot "build\bin\AirToss-$displayVersion.exe"
-        if ($running -contains $output) { throw 'Both output files are running. Exit AirToss from the tray before rebuilding.' }
-        Write-Host 'AirToss.exe is running. Building a separate versioned executable.'
-    }
     go -C backend build -tags 'desktop,production' -trimpath -ldflags '-s -w -H windowsgui' -o $output .
     if ($LASTEXITCODE) { throw 'AirToss build failed' }
     Get-Item -LiteralPath $output | Select-Object FullName,Length

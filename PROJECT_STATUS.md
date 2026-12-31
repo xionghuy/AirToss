@@ -1,14 +1,14 @@
 # AirToss 项目现状
 
-版本：1.2 · 更新日期：2026-12-31 · 原名：LanFly · 目标平台：Windows x64
+版本：1.3 · 更新日期：2026-12-31 · 原名：LanFly · 目标平台：Windows x64
 
 **AirToss 已有可运行的桌面程序。** 一台 Windows 电脑开启共享，其他电脑和手机通过浏览器扫码或输入地址，即可访问共享文件夹、上传下载文件、与主机互发文字。访问端无需安装应用。共享服务、文件和消息都由这台电脑管理，无需云端服务。
 
-按 [README](README.md) 构建后，程序位于 `build/bin/AirToss.exe`。Windows 托盘、隐藏窗口后下载、文件传输和消息流程已有测试覆盖。iPhone 键盘、主题和已读提醒通过了移动端浏览器模拟测试，仍需在真机 Safari 上复核。
+按 [README](README.md) 构建后，程序位于 `build/bin/AirToss-1.3.exe`。Windows 托盘、隐藏窗口后下载、文件传输和消息流程已有测试覆盖。iPhone 键盘、主题和已读提醒通过了移动端浏览器模拟测试，仍需在真机 Safari 上复核。
 
 ## 1. 运行与退出
 
-1. 打开 `AirToss.exe`，确认共享目录。首次使用默认目录为 `%USERPROFILE%\Documents\AirToss`。从 LanFly 升级时先退出旧程序，新版会沿用原有目录和设置，不搬移文件。
+1. 打开 `AirToss-1.3.exe`，确认共享目录。首次使用默认目录为 `%USERPROFILE%\Documents\AirToss`。从 LanFly 升级时先退出旧程序，新版会沿用原有目录和设置，不搬移文件。
 2. 在共享尚未开启时选择 PIN 模式，点击「开启共享」。程序优先使用 WLAN 的局域网 IPv4 地址，无可用无线地址时使用有线以太网。端口固定为 `53721`。
 3. 其他设备连接同一局域网，扫码或访问 `http://<主机IP>:53721/`。切换网络后，停止并重新开启共享，再使用新地址连接。
 
@@ -78,7 +78,7 @@
 
 运行需要 Windows x64 和 WebView2 Runtime。构建使用 Go 1.26.12 或更高版本、Wails v2、Vue 3、TypeScript 和 Vite 7，准备 Node.js 22.12 以上及 npm。依赖版本见 [backend/go.mod](backend/go.mod) 和 [frontend/package.json](frontend/package.json)。
 
-在项目根目录打开 PowerShell。若 `build/bin/AirToss.exe` 正在运行，脚本会自动改为输出 `build/bin/AirToss-1.2.exe`。切换版本前先从托盘「彻底退出」旧版。
+在项目根目录打开 PowerShell。构建文件名始终包含版本号，旧版本可以并存。重建同一版本时，若目标程序正在运行，脚本会提示退出。切换版本前先从托盘「彻底退出」旧版。
 
 ```powershell
 .\build.ps1               # 首次构建，安装前端依赖
@@ -86,7 +86,7 @@
 .\build.ps1 -SkipInstall
 ```
 
-[构建脚本](build.ps1) 先检查前端类型，再用 Vite 将网页打包到 `backend/dist/`，供 Go 嵌入。随后脚本用 `backend/resources/` 中的图标和清单生成 Windows 资源，运行 Go 测试，最后生成 `build/bin/AirToss.exe`。`frontend/node_modules`、`backend/dist`、`backend/*.syso` 和 `build/bin` 均为构建产物。本地设计稿 `design/` 和试验脚本 `.test/` 不参与构建。
+[构建脚本](build.ps1) 先校验版本号和前端类型，再用 Vite 将网页打包到 `backend/dist/`，供 Go 嵌入。随后脚本用 `backend/resources/` 中的图标和清单生成 Windows 资源，运行 Go 测试，最后生成 `build/bin/AirToss-X.Y.exe`。`frontend/node_modules`、`backend/dist`、`backend/*.syso` 和 `build/bin` 均为构建产物。本地设计稿 `design/` 和试验脚本 `.test/` 不参与构建。
 
 | 验证项目 | 已有结果与复核入口 |
 | --- | --- |

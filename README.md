@@ -1,6 +1,6 @@
 # AirToss
 
-Windows 局域网文件和文字互传。电脑端是 Go + Wails 窗口，手机和其他电脑直接用浏览器，Vue 资源内嵌在 EXE 中。桌面和网页左上角都显示版本号（当前为 **v1.2**）。
+Windows 局域网文件和文字互传。电脑端是 Go + Wails 窗口，手机和其他电脑直接用浏览器，Vue 资源内嵌在 EXE 中。桌面、网页和 EXE 文件名使用同一版本号（当前为 **v1.3**）。
 
 ## 从源码运行
 
@@ -12,7 +12,7 @@ Windows 局域网文件和文字互传。电脑端是 Go + Wails 窗口，手机
 git clone https://github.com/xionghuy/AirToss.git
 cd AirToss
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\build.ps1
-.\build\bin\AirToss.exe
+.\build\bin\AirToss-1.3.exe
 ```
 
 第三行的执行策略只对本次构建生效。如果本机允许执行脚本，也可以直接运行 `.\build.ps1`。
@@ -22,7 +22,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\build.ps1
 - [backend/](backend/) 是 Go 模块，包含桌面程序、共享服务和测试。桌面窗口与共享启停从 [main.go](backend/main.go) 开始，传输和消息逻辑见 [files.go](backend/files.go) 和 [share.go](backend/share.go)。
 - [frontend/](frontend/) 是 Vue 项目，桌面和浏览器共用 [App.vue](frontend/src/App.vue)，调用方式见 [api.ts](frontend/src/api.ts)。
 - 首次运行 [构建脚本](build.ps1) 会安装前端依赖、检查类型、打包网页、使用 [backend/resources/](backend/resources/) 下的图标和清单生成 Windows 资源、运行 Go 测试并生成 EXE。
-- 修改代码后执行 `.\build.ps1 -SkipInstall`。如果前端依赖有变化，请执行完整的 `.\build.ps1`。若 `AirToss.exe` 正在运行，脚本会另存为 `AirToss-版本号.exe`；切换版本前请从托盘「彻底退出」旧版。
+- 修改代码后执行 `.\build.ps1 -SkipInstall`。如果前端依赖有变化，请执行完整的 `.\build.ps1`。每次构建均输出 `build/bin/AirToss-X.Y.exe`。重建正在运行的同一版本或切换版本前，请先从托盘「彻底退出」。
 - 每批改动交付时小版本加 1，例如 `1.2 → 1.3`，重复构建不升版。主版本只在明确要求时变更。构建脚本会检查 npm 和 Windows 清单的版本是否一致，详见[版本约定](AGENTS.md)。
 - 首次构建后，可在仓库根目录执行 `go -C backend test ./...`，或在 `backend/` 中执行 `go test ./...`。Go 会嵌入 `backend/dist/`；修改页面后可在根目录运行 `npm.cmd run build --prefix frontend` 更新它。
 
@@ -30,11 +30,11 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\build.ps1
 
 ## 使用方法
 
-1. 双击 `build/bin/AirToss.exe`。首次使用默认目录为 `%USERPROFILE%\Documents\AirToss`。「共享目录」后面显示本机路径，路径右侧的三个图标依次用于打开目录、更换目录、刷新当前目录。
+1. 双击 `build/bin/AirToss-1.3.exe`。首次使用默认目录为 `%USERPROFILE%\Documents\AirToss`。「共享目录」后面显示本机路径，路径右侧的三个图标依次用于打开目录、更换目录、刷新当前目录。
 2. 点击「开启共享」。电脑优先使用 WLAN，没有可用无线地址时自动使用有线以太网，端口固定为 `53721`。手机连接同一局域网后扫码，其他电脑也可以在浏览器输入窗口显示的 `http://IP:53721/`。切换网络后请停止再开启共享。若 Windows 询问防火墙访问权限，选择所用的专用网络。
 3. 在电脑端或支持文件夹拖放的桌面浏览器上，将文件或文件夹拖到蓝色虚线区域。文件会复制到当前浏览的目录，子目录和空文件夹会保留，同名目录合并，同名文件自动编号。点号开头的文件和目录、符号链接不导入。通过资源管理器修改目录后，列表会自动更新。
 4. 手机在「共享文件」中点「上传文件」多选照片、视频或文档，传输时请保持页面在前台。点「批量下载」勾选当前目录的文件，再点「下载 ZIP」，每次最多 2000 个文件。图片列表优先显示缩略图，点开查看原图。iPhone 点「存相册」后，长按原图选择「存储到照片」，也可选「下载到『文件』」。在「文字互传」发送和复制多行文字，电脑支持 Ctrl + Enter。
-5. 点击窗口右上角的「×」或按 Alt+F4，AirToss 会隐藏到系统托盘，共享和传输继续运行。左键单击托盘图标或再次打开 AirToss.exe 可恢复主界面。右键单击托盘图标，选择「彻底退出」可关闭程序并停止共享。只想断开连接时，点击「停止共享」即可。
+5. 点击窗口右上角的「×」或按 Alt+F4，AirToss 会隐藏到系统托盘，共享和传输继续运行。左键单击托盘图标或再次打开程序可恢复主界面。右键单击托盘图标，选择「彻底退出」可关闭程序并停止共享。只想断开连接时，点击「停止共享」即可。
 
 **共享时长**：在「开启共享」旁直接选「30 分钟」「60 分钟」或「不限时」（默认），选中即保存。开启共享后显示剩余时间。共享中切换到其他时长会从当下重新计时，选「不限时」会取消计时并保持连接。即使窗口已隐藏，到时也会断开连接并中止未完成的传输，已保存的文件会保留。
 
