@@ -1,6 +1,7 @@
 export type Config = {
   folder: string
   pinMode: 'none' | 'random' | 'fixed'
+  readOnly: boolean
   temporary: boolean
   minutes: number
 }
@@ -10,6 +11,7 @@ type Device = { id: string; name: string }
 export type State = {
   me: string
   dark: boolean
+  readOnly: boolean
   host: string
   devices: Device[]
   messages: { from: string; to: string; name: string; text: string; time: number }[]
@@ -26,6 +28,7 @@ type Native = {
   Stop(): Promise<void>
   Configure(cfg: Config): Promise<void>
   SetDark(dark: boolean): Promise<void>
+  SetReadOnly(readOnly: boolean): Promise<void>
   SetTemporary(enabled: boolean, minutes: number): Promise<void>
   PickFolder(): Promise<string>
   PickFiles(): Promise<string[]>

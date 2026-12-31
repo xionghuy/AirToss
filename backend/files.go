@@ -152,9 +152,17 @@ func serveFile(base string, w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, st.ModTime(), f)
 }
 
+type saveOptions struct {
+	report func(int64)
+	access *writeAccess // Only browser uploads are subject to the share mode.
+}
+
 // The hidden file is never listed or downloadable. Windows Rename is not
 // exclusive; use a hard link to publish without replacing another upload.
-func save(ctx context.Context, base, rel, name string, src io.Reader, size int64, times fileTimes, report func(int64)) (string, error) {
+func save(ctx context.Context, base, rel, name string, src io.Reader, size int64, times fileTimes, opts saveOptions) (string, error) {
+	if opts.access != nil && opts.access.ctx.Err() != nil {
+		return "", errReadOnly
+	}
 	if !validName(name) {
 		return "", errors.New("该文件名不可用，请重命名")
 	}
@@ -178,13 +186,16 @@ func save(ctx context.Context, base, rel, name string, src io.Reader, size int64
 			return "", err
 		}
 		n, readErr := src.Read(buf)
+		if opts.access != nil && opts.access.ctx.Err() != nil {
+			return "", errReadOnly
+		}
 		if n > 0 {
 			if _, err := f.Write(buf[:n]); err != nil {
 				return "", errors.New("写入失败，请检查磁盘空间")
 			}
 			written += int64(n)
-			if report != nil && time.Since(last) > 150*time.Millisecond {
-				report(written)
+			if opts.report != nil && time.Since(last) > 150*time.Millisecond {
+				opts.report(written)
 				last = time.Now()
 			}
 		}
@@ -202,6 +213,13 @@ func save(ctx context.Context, base, rel, name string, src io.Reader, size int64
 	preserveTimes(f, written, strings.ToLower(ext), times)
 	if err := f.Close(); err != nil || ctx.Err() != nil {
 		return "", errors.New("传输未完成")
+	}
+	if opts.access != nil {
+		opts.access.mu.RLock()
+		defer opts.access.mu.RUnlock()
+		if opts.access.ctx.Err() != nil {
+			return "", errReadOnly
+		}
 	}
 	for i := 0; i < 10000; i++ {
 		dst := name

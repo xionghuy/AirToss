@@ -137,7 +137,7 @@ func TestHiddenDesktop(t *testing.T) {
 	}
 	src := filepath.Join(folder, "子目录", "拖入的文件.txt")
 	os.WriteFile(src, []byte("测试内容"), 0600)
-	d := &Desktop{host: "电脑", cfg: Config{Folder: base, PINMode: pinNone}}
+	d := &Desktop{host: "电脑", cfg: Config{Folder: base, PINMode: pinNone}, cfgFile: filepath.Join(t.TempDir(), "settings.json")}
 	opts := appOptions(d)
 	opts.OnStartup = func(ctx context.Context) {
 		d.ctx = ctx
@@ -156,8 +156,14 @@ func TestHiddenDesktop(t *testing.T) {
 		})
 		wr.WindowExecJS(ctx, fmt.Sprintf(`setTimeout(async()=>{
     try{
+     const access=document.querySelector('[aria-label="共享权限"]');
+     access.click();
+     await Promise.resolve();
+     document.querySelector('#access-modes-1').click();
+     for(let i=0;i<50 && !access.innerText.includes('只读');i++)await new Promise(r=>setTimeout(r,30));
+     if(!access.innerText.includes('只读'))throw Error('Read-only selection failed');
      const box=document.querySelector('.drop');
-     if(!box)throw Error('Not rendered: '+document.body.innerText);
+     if(!box || box.disabled)throw Error('Host import unavailable: '+document.body.innerText);
      const rect=box.getBoundingClientRect();
      runtime.EventsEmit('wails:file-drop',rect.left+40,rect.top+20,%s);
      const canvas=document.createElement('canvas');
@@ -173,6 +179,9 @@ func TestHiddenDesktop(t *testing.T) {
 	}
 	if err := wails.Run(opts); err != nil {
 		t.Fatal(err)
+	}
+	if !d.State().ReadOnly {
+		t.Fatal("WebView did not enable read-only sharing")
 	}
 	b, _ := os.ReadFile(filepath.Join(base, filepath.Base(folder), "子目录", filepath.Base(src)))
 	if string(b) != "测试内容" {

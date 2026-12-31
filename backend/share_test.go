@@ -31,7 +31,7 @@ func TestParallelUploads(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			value := fmt.Sprint(i)
-			name, err := save(t.Context(), base, "相册", "假期.jpg", strings.NewReader(value), 1, fileTimes{}, nil)
+			name, err := save(t.Context(), base, "相册", "假期.jpg", strings.NewReader(value), 1, fileTimes{}, saveOptions{})
 			if err != nil {
 				t.Error(err)
 				return
@@ -43,7 +43,7 @@ func TestParallelUploads(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	_, err := save(t.Context(), base, "相册", "中断.jpg", strings.NewReader("short"), 100, fileTimes{}, nil)
+	_, err := save(t.Context(), base, "相册", "中断.jpg", strings.NewReader("short"), 100, fileTimes{}, saveOptions{})
 	if err == nil {
 		t.Error("incomplete file was accepted")
 	}

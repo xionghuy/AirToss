@@ -32,6 +32,7 @@ type Message struct {
 type Snapshot struct {
 	Host     string    `json:"host"`
 	Dark     bool      `json:"dark"`
+	ReadOnly bool      `json:"readOnly"`
 	Me       string    `json:"me"`
 	Devices  []Device  `json:"devices"`
 	Messages []Message `json:"messages"`
@@ -63,12 +64,14 @@ type share struct {
 	uploaded        func(string)
 	archives        map[string]archiveRequest
 	uploads         map[uploadKey]*uploadResult
+	writes          *writeAccess
 }
 
 func newShare(cfg Config, host string, notify func(), received func(string)) *share {
 	s := &share{base: cfg.Folder, host: host, dark: cfg.Dark, notify: notify, received: received, done: make(chan struct{}),
 		clients: make(map[*websocket.Conn]peer), sessions: make(map[string]Device), failed: make(map[string]attempts),
 		archives: make(map[string]archiveRequest), uploads: make(map[uploadKey]*uploadResult)}
+	s.setReadOnly(cfg.ReadOnly)
 	switch cfg.PINMode {
 	case pinNone:
 	case pinFixed:
@@ -89,6 +92,7 @@ func (s *share) close() {
 		return
 	}
 	s.closed = true
+	s.setReadOnly(true)
 	close(s.done)
 	endpoints := s.endpoints
 	s.endpoints, s.addresses = nil, nil
@@ -104,7 +108,7 @@ func (s *share) close() {
 func (s *share) snapshot(id string) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := Snapshot{Host: s.host, Dark: s.dark, Me: id, Devices: []Device{}, Messages: []Message{}}
+	out := Snapshot{Host: s.host, Dark: s.dark, ReadOnly: s.writes == nil, Me: id, Devices: []Device{}, Messages: []Message{}}
 	if id == "host" {
 		seen := map[string]bool{}
 		for _, p := range s.clients {
@@ -402,15 +406,24 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 			s.prepareArchive(w, r, d.ID)
 		case "GET /api/archive":
 			s.downloadArchive(w, r, d.ID)
-		case "POST /api/folder":
-			if err := createFolder(s.base, r.URL.Query().Get("dir")); err != nil {
-				http.Error(w, err.Error(), 400)
+		case "POST /api/folder", "POST /api/upload":
+			s.mu.Lock()
+			access := s.writes
+			s.mu.Unlock()
+			if access == nil {
+				http.Error(w, errReadOnly.Error(), http.StatusForbidden)
+				return
+			}
+			if r.URL.Path == "/api/upload" {
+				s.upload(w, r, d.ID, access)
+				return
+			}
+			if err := access.createFolder(s.base, r.URL.Query().Get("dir")); err != nil {
+				writeError(w, err)
 				return
 			}
 			s.filesChanged()
 			w.WriteHeader(204)
-		case "POST /api/upload":
-			s.upload(w, r, d.ID)
 		default:
 			http.NotFound(w, r)
 		}

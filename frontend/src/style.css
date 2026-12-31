@@ -209,7 +209,7 @@ header {
   font-size: 13px;
   color: #526c93;
   min-width: 0;
-  max-width: 65%;
+  flex: 1;
 }
 .details i {
   border-color: #c4d5ea;
@@ -247,22 +247,22 @@ header {
   max-width: 80%;
 }
 .controls {
-  gap: 17px;
+  gap: 12px;
+  white-space: nowrap;
+}
+.controls > button {
+  min-height: 36px;
+}
+.controls > * {
+  flex: none;
+}
+.serviceStatus {
+  min-height: 24px;
   white-space: nowrap;
 }
 .connected {
   min-width: 0;
   max-width: 145px;
-}
-.connection {
-  height: 81%;
-  display: flex;
-  flex: none;
-  align-items: flex-end;
-  gap: 14px;
-}
-.connection .qr {
-  height: 100%;
 }
 .pin {
   display: flex;
@@ -400,6 +400,13 @@ main {
   background: #deecff;
   box-shadow: inset 0 0 0 2px #659fff;
   color: #173e84;
+}
+.guest button.readOnly:disabled {
+  background: #eef1f6;
+  color: #64748b;
+  border-color: #ccd4e0;
+  opacity: 1;
+  cursor: not-allowed;
 }
 .path {
   height: 43px;
@@ -912,6 +919,12 @@ nav {
   .batchBar {
     margin: 6px 0;
     gap: 6px;
+  }
+  .mobileUpload.readOnly {
+    font-size: 14px;
+    gap: 5px;
+    padding: 0 6px;
+    white-space: nowrap;
   }
   .mobileUpload:not(:disabled):active {
     background: #154fc7;

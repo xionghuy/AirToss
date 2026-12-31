@@ -36,6 +36,7 @@ const (
 type Config struct {
 	Folder    string `json:"folder"`
 	PINMode   string `json:"pinMode"`
+	ReadOnly  bool   `json:"readOnly"`
 	Dark      bool   `json:"dark"`
 	Temporary bool   `json:"temporary"`
 	Minutes   int    `json:"minutes"`
@@ -133,7 +134,7 @@ func (d *Desktop) loadConfig() {
 func (d *Desktop) State() LocalState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	out := LocalState{Config: d.cfg, Snapshot: Snapshot{Host: d.host, Dark: d.cfg.Dark, Me: "host", Messages: []Message{}, Devices: []Device{}}}
+	out := LocalState{Config: d.cfg, Snapshot: Snapshot{Host: d.host, Dark: d.cfg.Dark, ReadOnly: d.cfg.ReadOnly, Me: "host", Messages: []Message{}, Devices: []Device{}}}
 	if s := d.active; s != nil {
 		out.Snapshot = s.snapshot("host")
 		out.Running = true
@@ -163,6 +164,7 @@ func (d *Desktop) Configure(cfg Config) error {
 	}
 	f.Close()
 	cfg.Dark, cfg.Temporary, cfg.Minutes = d.cfg.Dark, d.cfg.Temporary, d.cfg.Minutes
+	cfg.ReadOnly = d.cfg.ReadOnly
 	changed := d.cfg.Folder != cfg.Folder
 	if err := d.saveConfig(cfg); err != nil {
 		return err
@@ -198,6 +200,26 @@ func (d *Desktop) SetDark(dark bool) error {
 	}
 	d.mu.Unlock()
 	if s != nil {
+		s.broadcast("state", "all")
+	}
+	return nil
+}
+
+func (d *Desktop) SetReadOnly(readOnly bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cfg := d.cfg
+	if cfg.ReadOnly == readOnly {
+		return nil
+	}
+	cfg.ReadOnly = readOnly
+	if err := d.saveConfig(cfg); err != nil {
+		return err
+	}
+	if s := d.active; s != nil {
+		s.mu.Lock()
+		s.setReadOnly(readOnly)
+		s.mu.Unlock()
 		s.broadcast("state", "all")
 	}
 	return nil
@@ -315,9 +337,9 @@ func (d *Desktop) Import(rel, source string) (string, error) {
 			return "", err
 		}
 	}
-	stored, err := save(d.ctx, base, rel, name, f, st.Size(), localTimes(st), func(done int64) {
+	stored, err := save(d.ctx, base, rel, name, f, st.Size(), localTimes(st), saveOptions{report: func(done int64) {
 		wr.EventsEmit(d.ctx, "progress", done, st.Size(), source)
-	})
+	}})
 	if err == nil {
 		d.queueFiles()
 	}

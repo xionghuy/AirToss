@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, type ComputedRef } from 'vue'
 import { api, desktop, type ImportItem, requestID, RequestError, upload } from './api'
 
 type WebJob = {
@@ -65,7 +65,7 @@ function readEntry(entry: FileSystemFileEntry) {
   return new Promise<File>((ok, fail) => entry.file(ok, fail))
 }
 
-export function useTransfers(tell: (msg: unknown) => void, reconnect: () => void) {
+export function useTransfers(tell: (msg: unknown) => void, reconnect: () => void, readOnly: ComputedRef<boolean>) {
   const move = ref({ title: '', done: 0, total: 0, speed: 0 })
   const failed = shallowRef<Job[]>([])
   const notice = ref('')
@@ -108,7 +108,7 @@ export function useTransfers(tell: (msg: unknown) => void, reconnect: () => void
     notice.value = ''
   }
   async function transfer(dir: string, input?: string[] | File[] | DataTransfer) {
-    if (move.value.title) return
+    if (move.value.title || readOnly.value) return
     move.value = { title: '正在整理文件…', done: 0, total: 0, speed: 0 }
     let meter: number | undefined
     try {
@@ -146,6 +146,7 @@ export function useTransfers(tell: (msg: unknown) => void, reconnect: () => void
         current = jobSize(job)
         loaded = 0
         try {
+          if (readOnly.value) throw new RequestError(403, '当前为只读共享，无法上传')
           last = await run(job)
           progress(current, current, source)
           base += current
@@ -155,9 +156,9 @@ export function useTransfers(tell: (msg: unknown) => void, reconnect: () => void
           move.value.total -= current
           errors.push(job)
           firstError ||= `${name}：${e instanceof Error ? e.message : String(e)}`
-          if (e instanceof RequestError && e.status === 401) {
+          if (readOnly.value || (e instanceof RequestError && [401, 403].includes(e.status))) {
             for (const pending of jobs.slice(i + 1)) errors.push(pending)
-            reconnect()
+            if (e instanceof RequestError && e.status === 401) reconnect()
             break
           }
         }

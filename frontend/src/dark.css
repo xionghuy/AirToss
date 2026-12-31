@@ -44,6 +44,11 @@
   background: linear-gradient(120deg, #0c131f, #101e33);
   border-color: #42659c;
 }
+[data-theme='dark'] .guest button.readOnly:disabled {
+  background: #1b2330;
+  color: #a3b1c7;
+  border-color: #35445c;
+}
 [data-theme='dark'] .drop:is(:not(:disabled):hover, .over, .wails-drop-target-active) {
   color: #c9e0ff;
   background: #182e51;

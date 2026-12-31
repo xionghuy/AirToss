@@ -25,6 +25,7 @@ import {
   Image,
   Upload,
   ArrowUp,
+  ArrowUpDown,
   Download,
   ListChecks,
   Folder,
@@ -60,6 +61,7 @@ const state = ref<State>({
   host: '',
   messages: [],
   devices: [],
+  readOnly: false,
   dark: document.documentElement.dataset.theme === 'dark',
 })
 const themeLabel = computed(() => (state.value.dark ? '切换到浅色模式' : '切换到深色模式'))
@@ -92,6 +94,8 @@ const online = ref(false),
   pin = ref(''),
   loginError = ref('')
 const running = computed(() => !!state.value.running)
+const guestReadOnly = computed(() => !desktop && state.value.readOnly)
+const canAdd = computed(() => !!desktop || (online.value && !guestReadOnly.value))
 const selectedURL = ref('')
 const addresses = computed(() => state.value.addresses ?? [])
 const endpoint = computed(() => addresses.value.find(a => a.url === selectedURL.value) ?? addresses.value[0])
@@ -114,13 +118,16 @@ const pendingFolder = ref(''),
   dragging = ref(false)
 const preview = ref(''),
   fileInput = ref<HTMLInputElement>()
+watch(canAdd, allowed => {
+  if (!allowed) dragging.value = false
+})
 watch(endpoint, (next, previous) => {
   if (previous && preview.value === previous.qr) preview.value = next?.qr ?? ''
   if (selectedURL.value && selectedURL.value !== next?.url) selectedURL.value = ''
 })
 const toast = ref(''),
   fallback = ref('')
-const { move, eta, progress, notice, dismiss, transfer } = useTransfers(tell, () => void connect())
+const { move, eta, progress, notice, dismiss, transfer } = useTransfers(tell, () => void connect(), guestReadOnly)
 const batch = ref(false), checked = ref<string[]>([]), packing = ref(false)
 const selectedNames = computed(() => new Set(checked.value))
 const downloadable = computed(() => files.value.filter(f => !f.dir).map(f => f.name))
@@ -168,6 +175,10 @@ const pinModes = [
   { id: 'random', name: '随机生成', hint: '每次开启共享时更新', caption: '随机 PIN 码', icon: Shuffle },
   { id: 'fixed', name: '固定密码', hint: '始终为 0000', caption: '固定 PIN 码 0000', icon: LockKeyhole },
   { id: 'none', name: '无需 PIN 码', icon: LockKeyholeOpen },
+] as const
+const accessModes = [
+  { id: 'write', name: '读写', hint: '允许上传和下载', icon: ArrowUpDown },
+  { id: 'read', name: '只读', hint: '仅可浏览和下载', icon: Download },
 ] as const
 const current = computed(() => dir.value.split('/').pop() || '共享文件')
 let timer: number,
@@ -484,6 +495,19 @@ async function chooseDuration(minutes: number) {
     busy.value = false
   }
 }
+async function chooseAccess(mode: 'read' | 'write') {
+  const readOnly = mode === 'read'
+  if (!desktop || busy.value || state.value.readOnly === readOnly) return
+  busy.value = true
+  try {
+    await desktop.SetReadOnly(readOnly)
+    await sync()
+  } catch (e) {
+    tell(e)
+  } finally {
+    busy.value = false
+  }
+}
 async function choosePIN(pinMode: Config['pinMode']) {
   const cfg = state.value.config
   if (!desktop || !cfg || running.value || busy.value || cfg.pinMode === pinMode) return
@@ -533,6 +557,7 @@ async function changeFolder() {
   }
 }
 async function choose() {
+  if (!canAdd.value) return
   if (!desktop) {
     fileInput.value?.click()
     return
@@ -552,15 +577,15 @@ function selected(event: Event) {
   const input = event.target as HTMLInputElement
   const items = Array.from(input.files || [])
   input.value = ''
-  void transfer(dir.value, items)
+  if (canAdd.value) void transfer(dir.value, items)
 }
 function drop(e: DragEvent) {
   dragging.value = false
-  if (!desktop && online.value && e.dataTransfer) void transfer(dir.value, e.dataTransfer)
+  if (!desktop && canAdd.value && e.dataTransfer) void transfer(dir.value, e.dataTransfer)
 }
 function paste(e: ClipboardEvent) {
   if (!e.clipboardData?.files.length || waiting.value || locked.value || busy.value ||
-    pendingFolder.value || preview.value || photo.value || fallback.value || (!desktop && !online)) return
+    pendingFolder.value || preview.value || photo.value || fallback.value || !canAdd.value) return
   if (e.clipboardData.types.includes('text/plain') && e.target instanceof HTMLTextAreaElement) return
   const images = clipboardImages(e.clipboardData.files)
   if (!images.length) return
@@ -732,10 +757,22 @@ onMounted(async () => {
     <template v-else>
       <section v-if="desktop" class="hero between">
         <div class="details">
-          <div class="row">
+          <div class="row serviceStatus">
             <b class="status" :class="{ on: !!endpoint }">{{
               running ? endpoint ? '共享已开启' : '等待网络' : '尚未开启共享'
             }}</b><i />
+            <span v-if="endpoint" class="row connected" :title="state.devices.map((v) => v.name).join('、')">
+              <Smartphone :size="16" /><span class="clip">{{
+                !state.devices.length
+                  ? '等待设备连接'
+                  : state.devices.length === 1
+                    ? state.devices[0].name + ' 已连接'
+                    : state.devices.length + ' 台设备在线'
+              }}</span>
+            </span>
+            <span v-else class="clip" :title="state.networkIssue">{{
+              state.networkIssue || '开启后，局域网设备可访问共享目录'
+            }}</span>
             <ChoicePicker
               v-if="addresses.length > 1"
               class="networkPicker"
@@ -746,8 +783,7 @@ onMounted(async () => {
               :placeholder="`切换地址 · ${addresses.length} 个可用`"
               @update:model-value="selectedURL = $event"
             />
-            <span v-else class="clip" :title="state.networkIssue">{{ state.networkIssue ||
-              (running ? '扫码或输入地址连接' : '开启后，局域网设备可访问共享目录') }}</span>
+            <span v-if="endpoint && state.networkIssue" class="clip" :title="state.networkIssue">部分地址不可用</span>
           </div>
           <button v-if="endpoint" class="address" title="复制访问地址" @click="copy(endpoint.url)">
             {{ endpoint.url.slice(7, -1) }}<Copy />
@@ -764,40 +800,38 @@ onMounted(async () => {
               :busy="busy"
               @change="chooseDuration"
             />
-            <span v-if="running" class="row connected" :title="state.devices.map((v) => v.name).join('、')"
-              ><Smartphone :size="16" /><span class="clip">{{
-                !state.devices.length
-                  ? '等待设备连接'
-                  : state.devices.length === 1
-                    ? state.devices[0].name + ' 已连接'
-                    : state.devices.length + ' 台设备在线'
-              }}</span></span
-            >
+            <ChoicePicker
+              class="accessMode"
+              label="共享权限"
+              menu-id="access-modes"
+              :options="accessModes"
+              :model-value="state.readOnly ? 'read' : 'write'"
+              :disabled="busy"
+              @update:model-value="chooseAccess"
+            />
+            <div v-if="running" class="pin" :class="{ inactive: !state.code }">
+              <LockKeyhole v-if="state.code" :size="15" />
+              PIN 码 <strong v-if="state.code">{{ state.code }}</strong><span v-else>已关闭</span>
+            </div>
+            <ChoicePicker
+              v-else-if="state.config"
+              class="pinMode"
+              label="PIN 码模式"
+              menu-id="pin-modes"
+              :options="pinModes"
+              :model-value="state.config.pinMode"
+              :disabled="busy"
+              @update:model-value="choosePIN"
+            />
           </div>
         </div>
-        <div class="connection">
-          <div v-if="running" class="pin" :class="{ inactive: !state.code }">
-            <LockKeyhole v-if="state.code" :size="15" />
-            PIN 码 <strong v-if="state.code">{{ state.code }}</strong><span v-else>已关闭</span>
-          </div>
-          <ChoicePicker
-            v-else-if="state.config"
-            class="pinMode"
-            label="PIN 码模式"
-            menu-id="pin-modes"
-            :options="pinModes"
-            :model-value="state.config.pinMode"
-            :disabled="busy"
-            @update:model-value="choosePIN"
-          />
-          <button v-if="endpoint" class="qr" title="放大二维码" @click="preview = endpoint.qr">
-            <img :src="endpoint.qr" alt="扫码访问共享目录" />
-          </button>
-          <div v-else-if="running" class="qr idle"><QrCode /><span>自动重连中</span></div>
-          <button v-else class="qr idle" @click="service" :disabled="busy">
-            <QrCode /><span>开启后扫码</span>
-          </button>
-        </div>
+        <button v-if="endpoint" class="qr" title="放大二维码" @click="preview = endpoint.qr">
+          <img :src="endpoint.qr" alt="扫码访问共享目录" />
+        </button>
+        <div v-else-if="running" class="qr idle"><QrCode /><span>自动重连中</span></div>
+        <button v-else class="qr idle" @click="service" :disabled="busy">
+          <QrCode /><span>开启后扫码</span>
+        </button>
       </section>
       <template v-else>
         <div class="host between">
@@ -807,7 +841,7 @@ onMounted(async () => {
           </div>
           <img src="/laptop.svg" alt="" />
         </div>
-        <input ref="fileInput" hidden type="file" multiple @change="selected" />
+        <input ref="fileInput" hidden type="file" multiple :disabled="!canAdd" @change="selected" />
         <nav>
           <button :class="{ active: tab === 'files' }" @click="tab = 'files'">共享文件</button>
           <button :class="{ active: tab === 'chat' }" @click="tab = 'chat'">
@@ -851,8 +885,9 @@ onMounted(async () => {
           </div>
           <div v-else class="between guestActions">
             <h2>共享文件</h2>
-            <button class="primary mobileUpload" :disabled="!online || !!move.title" @click="choose">
-              <template v-if="move.title"><LoaderCircle class="spin" />正在上传</template>
+            <button class="primary mobileUpload" :class="{ readOnly: guestReadOnly }" :disabled="!canAdd || !!move.title" @click="choose">
+              <template v-if="guestReadOnly"><LockKeyhole :size="17" />上传文件（只读）</template>
+              <template v-else-if="move.title"><LoaderCircle class="spin" />正在上传</template>
               <template v-else><Upload :size="19" />上传文件</template>
             </button>
             <button class="selectFiles" :disabled="!downloadable.length || !!move.title" @click="batch = true">
@@ -862,18 +897,21 @@ onMounted(async () => {
           <button
             v-if="!batch"
             class="drop"
-            :class="{ over: dragging }"
-            :disabled="!!move.title || (!desktop && !online)"
+            :class="{ over: dragging, readOnly: guestReadOnly }"
+            :disabled="!!move.title || !canAdd"
             @click="choose"
-            @dragover.prevent="dragging = true"
+            @dragover.prevent="dragging = canAdd"
             @dragleave="dragging = false"
             @drop.prevent="drop"
           >
-            <img src="/upload.svg" alt="" />
-            <span
-              ><strong>拖入文件或文件夹，或<em>点击选择</em></strong
-              ><small>Ctrl + V 粘贴截图到{{ dir ? '当前目录' : '共享文件夹' }}</small></span
-            >
+            <template v-if="guestReadOnly"><LockKeyhole />只读共享，无法上传文件</template>
+            <template v-else>
+              <img src="/upload.svg" alt="" />
+              <span
+                ><strong>拖入文件或文件夹，或<em>点击选择</em></strong
+                ><small>Ctrl + V 粘贴截图到{{ dir ? '当前目录' : '共享文件夹' }}</small></span
+              >
+            </template>
           </button>
           <div v-if="move.title" class="transfer">
             <div class="between">
@@ -888,7 +926,7 @@ onMounted(async () => {
           </div>
           <div v-if="notice" class="notice row" role="alert">
             <span :title="notice">{{ notice }}</span>
-            <button :disabled="!!move.title || (!desktop && !online)" @click="transfer(dir)">重试失败项</button>
+            <button :disabled="!!move.title || !canAdd" @click="transfer(dir)">重试失败项</button>
             <button aria-label="清除失败记录" :disabled="!!move.title" @click="dismiss"><X :size="16" /></button>
           </div>
           <div v-if="!desktop || dir" class="path" :class="{ root: !dir }">

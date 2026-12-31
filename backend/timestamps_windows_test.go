@@ -28,7 +28,7 @@ func TestSavedTimes(t *testing.T) {
 	dir := t.TempDir()
 	check := func(name string, data []byte, source fileTimes, created, modified time.Time) {
 		t.Helper()
-		stored, err := save(t.Context(), dir, "", name, bytes.NewReader(data), int64(len(data)), source, nil)
+		stored, err := save(t.Context(), dir, "", name, bytes.NewReader(data), int64(len(data)), source, saveOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -119,13 +121,54 @@ func (d *Desktop) pasteImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "不支持此剪贴板图片格式", 400)
 		return
 	}
-	stored, err := save(r.Context(), d.folder(), r.URL.Query().Get("dir"), name, body, size, fileTimes{}, nil)
+	stored, err := save(r.Context(), d.folder(), r.URL.Query().Get("dir"), name, body, size, fileTimes{}, saveOptions{})
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
 	}
 	d.queueFiles()
 	reply(w, stored)
+}
+
+var errReadOnly = errors.New("当前为只读共享，无法上传或创建文件夹")
+
+// Each writable period gets its own permission. Revoking it cancels old
+// uploads permanently, even if the host immediately enables uploads again.
+type writeAccess struct {
+	mu     sync.RWMutex
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// Called during initialization or with s.mu held. Only folder creation and
+// final publication hold the read lock, never the network transfer.
+func (s *share) setReadOnly(readOnly bool) {
+	if readOnly && s.writes != nil {
+		s.writes.mu.Lock()
+		s.writes.cancel()
+		s.writes.mu.Unlock()
+		s.writes = nil
+	} else if !readOnly && s.writes == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		s.writes = &writeAccess{ctx: ctx, cancel: cancel}
+	}
+}
+
+func (a *writeAccess) createFolder(base, dir string) error {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.ctx.Err() != nil {
+		return errReadOnly
+	}
+	return createFolder(base, dir)
+}
+
+func writeError(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	if errors.Is(err, errReadOnly) {
+		status = http.StatusForbidden
+	}
+	http.Error(w, err.Error(), status)
 }
 
 type uploadKey struct{ device, id string }
@@ -136,7 +179,7 @@ type uploadResult struct {
 
 // Retain recent successes across a lost HTTP response. Only the first request
 // with a given device and transfer ID is allowed to publish the file.
-func (s *share) upload(w http.ResponseWriter, r *http.Request, device string) {
+func (s *share) upload(w http.ResponseWriter, r *http.Request, device string, access *writeAccess) {
 	q := r.URL.Query()
 	dir, name := q.Get("dir"), q.Get("name")
 	key := uploadKey{device, r.Header.Get("X-AirToss-Transfer")}
@@ -180,12 +223,25 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, device string) {
 			dir += "/"
 		}
 		dir += sub
-		err = createFolder(s.base, dir)
+		err = access.createFolder(s.base, dir)
 	}
 	var stored string
 	if err == nil {
 		times := uploadTimes(r.Header.Get("X-AirToss-Modified"))
-		stored, err = save(r.Context(), s.base, dir, name, r.Body, r.ContentLength, times, nil)
+		// Interrupt a blocked body read as well as active transfers. Wait for
+		// the callback before returning the response writer to net/http.
+		done := make(chan struct{})
+		stop := context.AfterFunc(access.ctx, func() {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+			close(done)
+		})
+		stored, err = save(r.Context(), s.base, dir, name, r.Body, r.ContentLength, times, saveOptions{access: access})
+		if !stop() {
+			<-done
+		}
+		if err != nil && access.ctx.Err() != nil {
+			err = errReadOnly
+		}
 	}
 	if key.id != "" {
 		s.mu.Lock()
@@ -197,7 +253,7 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, device string) {
 		s.mu.Unlock()
 	}
 	if err != nil {
-		http.Error(w, err.Error(), 400)
+		writeError(w, err)
 		return
 	}
 	s.filesChanged()

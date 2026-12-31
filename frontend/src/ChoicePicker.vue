@@ -115,23 +115,28 @@ function navigate(e: KeyboardEvent) {
   background: #e7f0ff;
   color: var(--blue);
 }
-:is(.pinMode, .shareDuration) button {
+:is(.pinMode, .shareDuration, .accessMode) button {
   height: 36px;
   border: 1px solid white;
   background: #fffffff2;
   color: #295ba7;
   box-shadow: 0 3px 12px #4677b410;
 }
-:is(.pinMode, .shareDuration) button:not(:disabled):hover,
-:is(.pinMode, .shareDuration) button[aria-expanded='true'] {
+:is(.pinMode, .shareDuration, .accessMode) button:not(:disabled):hover,
+:is(.pinMode, .shareDuration, .accessMode) button[aria-expanded='true'] {
   background: white;
   border-color: #98bfff;
 }
-.pinMode [role='option'] {
+:is(.pinMode, .accessMode) [role='option'] {
   height: 51px;
 }
-.pinMode small {
+:is(.pinMode, .accessMode) small {
   font-size: 12px;
+}
+.accessMode [role='listbox'] {
+  left: 0;
+  right: auto;
+  width: 184px;
 }
 .shareDuration {
   flex: none;
