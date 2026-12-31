@@ -22,6 +22,8 @@ type Transfer struct {
 	Bytes  int64  `json:"bytes"`
 	Total  int64  `json:"total,omitempty"` // Full file size, when known for a download.
 	Result string `json:"result"`
+	Dir    string `json:"dir,omitempty"`
+	FileID string `json:"fileID,omitempty"`
 }
 
 func (t *Transfer) checkCompletion() {
@@ -31,11 +33,12 @@ func (t *Transfer) checkCompletion() {
 }
 
 type transferLog struct {
-	mu      sync.Mutex
-	path    string
-	items   []Transfer
-	notify  func()
-	unsaved bool
+	mu         sync.Mutex
+	path       string
+	items      []Transfer
+	notify     func()
+	savedEvent func(Transfer)
+	unsaved    bool
 }
 
 // Replace only after a complete write, so unplugging a portable drive mid-write
@@ -99,7 +102,11 @@ func (l *transferLog) saved(kind, peer, name string, stored savedFile, size int6
 			result = "已跳过重复"
 		}
 	}
-	l.add(Transfer{Kind: kind, Peer: peer, Name: name, Bytes: size, Result: result})
+	record := Transfer{Kind: kind, Peer: peer, Name: name, Bytes: size, Result: result, Dir: stored.Dir, FileID: stored.FileID}
+	l.add(record)
+	if err == nil && l != nil && l.savedEvent != nil {
+		l.savedEvent(record)
+	}
 }
 
 type TransferHistory struct {

@@ -1,5 +1,5 @@
 import { computed, ref, shallowRef, type ComputedRef } from 'vue'
-import { api, desktop, type ImportItem, requestID, RequestError, upload } from './api'
+import { api, desktop, type FileTarget, type ImportItem, requestID, RequestError, upload } from './api'
 
 type WebJob = {
   dir: string
@@ -65,7 +65,7 @@ function readEntry(entry: FileSystemFileEntry) {
   return new Promise<File>((ok, fail) => entry.file(ok, fail))
 }
 
-export function useTransfers(tell: (msg: unknown) => void, reconnect: () => void, readOnly: ComputedRef<boolean>) {
+export function useTransfers(tell: (msg: unknown, target?: FileTarget) => void, reconnect: () => void, readOnly: ComputedRef<boolean>, markNew: (path: string) => void) {
   const move = ref({ title: '', done: 0, total: 0, speed: 0 })
   const failed = shallowRef<Job[]>([])
   const notice = ref('')
@@ -97,8 +97,8 @@ export function useTransfers(tell: (msg: unknown) => void, reconnect: () => void
     }
     if (job.entry && !job.file) job.file = await readEntry(job.entry)
     if (!job.file) {
-      const dir = join(job.dir, join(job.sub, job.name))
-      await api('folder?' + new URLSearchParams({ dir }), {})
+      const dir = job.dir, sub = join(job.sub, job.name)
+      await api('folder?' + new URLSearchParams({ dir, sub }), {})
       return { name: job.name, duplicate: false }
     }
     return upload(job.dir, job.sub, job.file, job.id, progress)
@@ -138,6 +138,7 @@ export function useTransfers(tell: (msg: unknown) => void, reconnect: () => void
         move.value.speed = (transferred - samples[0].bytes) * 1000 / Math.max(1, at - samples[0].at)
       }, 400)
       const errors: Job[] = []
+      let duplicate: FileTarget | undefined
       let complete = 0, duplicates = 0, last = '', firstError = ''
       for (const [i, job] of jobs.entries()) {
         const name = 'source' in job ? job.source.split(/[\\/]/).pop() : job.name
@@ -149,7 +150,10 @@ export function useTransfers(tell: (msg: unknown) => void, reconnect: () => void
           if (readOnly.value) throw new RequestError(403, '当前为只读共享，无法上传')
           const saved = await run(job)
           last = saved.name
-          if (saved.duplicate) duplicates++
+          if (saved.duplicate) {
+            duplicates++
+            duplicate = saved
+          } else if (!desktop && 'dir' in saved && saved.dir) markNew(join(saved.dir, saved.name))
           progress(current, current, source)
           base += current
           complete++
@@ -169,7 +173,7 @@ export function useTransfers(tell: (msg: unknown) => void, reconnect: () => void
       if (errors.length) {
         failed.value = failed.value.concat(errors)
         notice.value = `${summary}，${failed.value.length} 项待重试。${firstError}`
-      } else if (duplicates) tell(complete === 1 ? `已跳过重复文件：${last}` : summary)
+      } else if (duplicates) tell(complete === 1 ? `已跳过重复文件：${last}` : summary, duplicate)
       else tell(complete === 1 ? `传输完成：${last}` : `传输完成，共 ${complete} 项`)
     } catch (e) {
       tell(e)

@@ -4,6 +4,8 @@ import ChoicePicker from './ChoicePicker.vue'
 import PhotoViewer from './PhotoViewer.vue'
 import ShareTimer from './ShareTimer.vue'
 import TransferHistory from './TransferHistory.vue'
+import FileMenu from './FileMenu.vue'
+import VideoTile from './VideoTile.vue'
 import { version } from '../package.json'
 import { clipboardImages, useTransfers } from './transfers'
 import {
@@ -31,7 +33,6 @@ import {
   Folder,
   File,
   FileText,
-  FileVideo,
   Send,
   QrCode,
   Monitor,
@@ -45,6 +46,8 @@ import {
   desktop,
   runtime,
   type Config,
+  type FileTarget,
+  type TransferHistory as History,
   type Entry,
   type State,
   api,
@@ -199,7 +202,7 @@ watch(endpoint, (next, previous) => {
 })
 const toast = ref(''),
   fallback = ref('')
-const { move, eta, progress, notice, dismiss, transfer } = useTransfers(tell, () => void connect(), guestReadOnly)
+const { move, eta, progress, notice, dismiss, transfer } = useTransfers(tell, () => void connect(), guestReadOnly, markNew)
 const batch = ref(false), checked = ref<string[]>([]), packing = ref(false)
 const selectedNames = computed(() => new Set(checked.value))
 const selectedBytes = computed(() => files.value.reduce((sum, f) =>
@@ -270,10 +273,64 @@ let timer: number,
   socket: WebSocket | undefined,
   retry: number
 
-function tell(value: unknown) {
+watch(() => state.value.visitorsUnsaved, failed => {
+  if (failed) tell('无法保存访客记录，重启后可能分配新目录')
+})
+const fileMenu = ref<InstanceType<typeof FileMenu>>()
+const locateTarget = ref<FileTarget>()
+const highlights = ref(new Set<string>())
+const highlightTimers = new Map<string, number>()
+function markNew(path: string) {
+  const parts = path.split('/')
+  let key = ''
+  for (const part of parts) {
+    key = key ? `${key}/${part}` : part
+    const item = key
+    highlights.value.add(item)
+    clearTimeout(highlightTimers.get(item))
+    highlightTimers.set(item, window.setTimeout(() => {
+      highlights.value.delete(item)
+      highlightTimers.delete(item)
+    }, 5000))
+  }
+}
+function resetMarks() {
+  highlightTimers.forEach(timer => clearTimeout(timer))
+  highlightTimers.clear()
+  highlights.value.clear()
+  locateTarget.value = undefined
+  listed = false
+}
+let listed = false
+const entryPath = (name: string) => dir.value ? `${dir.value}/${name}` : name
+function onSaved(file: History['items'][number]) {
+  if (file.result === '已保存') markNew([file.dir, file.name].filter(Boolean).join('/'))
+  else if (file.kind === '上传' && file.result === '已跳过重复') tell(`已跳过重复文件：${file.name}`, file)
+}
+async function locateDuplicate() {
+  const file = locateTarget.value
+  if (!file) return
+  toast.value = ''
+  try {
+    if (desktop) await desktop.FileAction(file, 'locate', '')
+    else {
+      if (guestUploadOnly.value) return
+      tab.value = 'files'
+      await loadFiles(file.dir || '')
+      if (dir.value !== (file.dir || '') || !files.value.some(item => item.name === file.name && !item.dir)) {
+        return tell('原文件已移动或删除')
+      }
+      markNew(entryPath(file.name))
+      await nextTick()
+      document.querySelector(`.fileList .file[title="${CSS.escape(file.name)}"]`)?.scrollIntoView({ block: 'center' })
+    }
+  } catch (e) { tell(e) }
+}
+function tell(value: unknown, file?: FileTarget) {
+  locateTarget.value = desktop && !file?.fileID ? undefined : file
   toast.value = value instanceof Error ? value.message : String(value)
   clearTimeout(timer)
-  timer = window.setTimeout(() => (toast.value = ''), 3600)
+  timer = window.setTimeout(() => (toast.value = ''), locateTarget.value ? 6500 : 3600)
 }
 async function copy(value: string) {
   try {
@@ -304,6 +361,8 @@ watch(guestUploadOnly, hidden => {
   }
   ++request
   filesPending = loading.value = false
+  resetMarks()
+  toast.value = ''
   files.value = []
   dir.value = preview.value = fileError.value = ''
   photo.value = pendingDownload.value = undefined
@@ -321,6 +380,11 @@ async function loadFiles(path = dir.value) {
       : await api<Entry[]>('files?' + new URLSearchParams({ dir: path }))
     if (id !== request) return
     if (path !== dir.value) cancelBatch()
+    else if (listed && !fileError.value) {
+      const known = new Set(files.value.map(f => f.name))
+      for (const file of items) if (!known.has(file.name)) markNew(entryPath(file.name))
+    }
+    listed = true
     files.value = items
     if (photo.value) photo.value = photos.value.find(f => f.name === photo.value?.name)
     if (checked.value.length) {
@@ -424,6 +488,8 @@ function hostDisconnected() {
     socket = undefined
   }
   online.value = waiting.value = locked.value = loading.value = filesPending = false
+  resetMarks()
+  toast.value = ''
   disconnected.value = true
   preview.value = fallback.value = dir.value = text.value = pin.value = ''
   photo.value = undefined
@@ -535,6 +601,7 @@ onUnmounted(() => {
   clearTimeout(stateTimer)
   clearTimeout(retry)
   clearTimeout(timer)
+  resetMarks()
   stopFitting?.()
   stopRestoring?.()
   window.visualViewport?.removeEventListener('resize', checkChatKeyboard)
@@ -685,6 +752,7 @@ async function changeFolder() {
   try {
     if (restart) await desktop.Stop()
     await desktop.Configure(cfg)
+    resetMarks()
     dismiss()
     cancelBatch()
     dir.value = ''
@@ -823,6 +891,7 @@ onMounted(async () => {
   window.addEventListener('keydown', (e) => {
     pastePaths(e)
     if (e.key === 'Escape') {
+      fileMenu.value?.close()
       devicesOpen.value = false
       pendingFolder.value = ''
       photo.value = undefined
@@ -851,7 +920,8 @@ onMounted(async () => {
     )
     runtime.EventsOn('sync', queueState)
     runtime.EventsOn('files', refreshFiles)
-    runtime.EventsOn('received', tell)
+    runtime.EventsOn('saved', onSaved)
+    runtime.EventsOn('received', (msg: string) => { if (!toast.value || !locateTarget.value) tell(msg) })
     runtime.EventsOn('trayError', tell)
     runtime.EventsOn('expiring', (deadline: number) => {
       if (deadline === state.value.expires && deadline > Date.now()) expiring.value = deadline
@@ -1155,7 +1225,9 @@ onMounted(async () => {
           </div>
           <div v-else class="fileList">
             <div v-if="!files.length" class="empty"><Folder />{{ fileError || '此目录还没有文件' }}</div>
-            <div v-for="f in files" :key="f.name" class="item" :class="{ chosen: selectedNames.has(f.name) }">
+            <div v-for="f in files" :key="entryPath(f.name)" class="item"
+              :class="{ chosen: selectedNames.has(f.name), fresh: highlights.has(entryPath(f.name)) }"
+              @contextmenu="desktop && !f.dir && fileMenu?.show($event, dir, f.name)">
               <button
                 class="file"
                 :title="f.name"
@@ -1172,7 +1244,8 @@ onMounted(async () => {
                       alt=""
                       @error="($event.target as HTMLImageElement).hidden = true"
                   /></template>
-                  <FileVideo v-else-if="/\.(mp4|mov|avi|mkv)$/i.test(f.name)" />
+                  <VideoTile v-else-if="/\.(mp4|m4v|mov|avi|mkv|webm|wmv|3gp|mpg|mpeg)$/i.test(f.name)"
+                    :key="href(f, 'thumb')" :src="href(f, 'thumb')" />
                   <FileText v-else-if="/\.(pdf|txt|docx?|xlsx?)$/i.test(f.name)" />
                   <File v-else />
                 </span>
@@ -1364,6 +1437,10 @@ onMounted(async () => {
       <button :disabled="busy" @click="extendSharing">延长 30 分钟</button>
       <button aria-label="关闭到期提醒" @click="expiring = 0"><X :size="16" /></button>
     </div>
-    <div v-if="toast" role="status" class="toast">{{ toast }}</div>
+    <FileMenu v-if="desktop" ref="fileMenu" @tell="tell" @copy="copy" @changed="refreshFiles" />
+    <div v-if="toast" role="status" class="toast" :class="{ locateToast: locateTarget }">
+      <span>{{ toast }}</span>
+      <button v-if="locateTarget" @click="locateDuplicate">定位文件</button>
+    </div>
   </div>
 </template>

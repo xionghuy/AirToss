@@ -68,7 +68,7 @@ func openDirectory(base, rel string, create bool) (*os.Root, error) {
 				st, err = root.Lstat(name)
 			}
 		}
-		if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		if err != nil || !st.IsDir() || isReparse(st) {
 			root.Close()
 			return nil, fs.ErrNotExist
 		}
@@ -98,7 +98,7 @@ func listing(base, rel string) ([]Entry, error) {
 			continue
 		}
 		st, err := f.Info()
-		if err != nil || (!st.IsDir() && !st.Mode().IsRegular()) {
+		if err != nil || isReparse(st) || (!st.IsDir() && !st.Mode().IsRegular()) {
 			continue
 		}
 		result = append(result, Entry{f.Name(), st.IsDir(), st.Size(), st.ModTime().UnixMilli(), !st.IsDir() && images[strings.ToLower(path.Ext(f.Name()))] != ""})
@@ -121,7 +121,7 @@ func serveFile(base string, w http.ResponseWriter, r *http.Request) {
 	}
 	defer root.Close()
 	st, err := root.Lstat(name)
-	if err != nil || !st.Mode().IsRegular() {
+	if err != nil || isReparse(st) || !st.Mode().IsRegular() {
 		http.NotFound(w, r)
 		return
 	}
@@ -137,7 +137,7 @@ func serveFile(base string, w http.ResponseWriter, r *http.Request) {
 	ext := strings.ToLower(path.Ext(name))
 	kind := images[ext]
 	if q.Get("thumb") == "1" {
-		if kind == "" || !thumbnail(w, r, f, st) {
+		if (kind == "" && !isVideo(ext)) || !thumbnail(w, r, f, st) {
 			http.NotFound(w, r)
 		}
 		return
@@ -158,6 +158,8 @@ func serveFile(base string, w http.ResponseWriter, r *http.Request) {
 type savedFile struct {
 	Name      string `json:"name"`
 	Duplicate bool   `json:"duplicate"`
+	Dir       string `json:"dir,omitempty"`
+	FileID    string `json:"fileID,omitempty"`
 }
 
 // Equal files always have equal lengths. Serialize only the final comparison
@@ -265,6 +267,8 @@ func save(ctx context.Context, base, rel, name string, src io.Reader, size int64
 	}
 	defer root.Close()
 	tmp := ".airtoss-" + rand.Text() + ".part"
+	activeParts.Store(tmp, true)
+	defer activeParts.Delete(tmp)
 	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		return savedFile{}, errors.New("共享目录不可写")
@@ -321,7 +325,7 @@ func save(ctx context.Context, base, rel, name string, src io.Reader, size int64
 		}
 	}
 	if duplicate != "" {
-		return savedFile{Name: duplicate, Duplicate: true}, nil
+		return describeSaved(base, rel, duplicate, true), nil
 	}
 	for i := 0; i < 10000; i++ {
 		dst := name
@@ -330,14 +334,14 @@ func save(ctx context.Context, base, rel, name string, src io.Reader, size int64
 		}
 		err = root.Link(tmp, dst)
 		if err == nil {
-			return savedFile{Name: dst}, nil
+			return describeSaved(base, rel, dst, false), nil
 		}
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}
 		// exFAT and removable drives may not support hard links.
 		if err = publishFallback(root, tmp, dst); err == nil {
-			return savedFile{Name: dst}, nil
+			return describeSaved(base, rel, dst, false), nil
 		}
 		if !errors.Is(err, fs.ErrExist) {
 			return savedFile{}, errors.New("无法保存文件，请检查文件名和目录权限")

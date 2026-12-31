@@ -37,7 +37,7 @@ func TestUploadOnlySwitch(t *testing.T) {
 	}
 	call("POST", "upload?name=private.txt", "abc", 200)
 	var ticket string
-	if err := json.Unmarshal(call("POST", "archive", `{"names":["private.txt"]}`, 200).Body.Bytes(), &ticket); err != nil {
+	if err := json.Unmarshal(call("POST", "archive", `{"dir":"phone","names":["private.txt"]}`, 200).Body.Bytes(), &ticket); err != nil {
 		t.Fatal(err)
 	}
 	old := s.reads
@@ -53,14 +53,14 @@ func TestUploadOnlySwitch(t *testing.T) {
 		call("GET", p, "", 403)
 	}
 	call("HEAD", "file?name=private.txt", "", 403)
-	call("POST", "archive", `{"names":["private.txt"]}`, 403)
+	call("POST", "archive", `{"dir":"phone","names":["private.txt"]}`, 403)
 	r := call("POST", "upload?name=guest.txt", "abc", 200)
-	if strings.TrimSpace(r.Body.String()) != `"guest.txt"` || r.Header().Get("X-AirToss-Duplicate") != "" || s.log.items[0].Result != "已跳过重复" {
+	if strings.TrimSpace(r.Body.String()) != `"guest.txt"` || r.Header().Get("X-AirToss-Dir") != "" || r.Header().Get("X-AirToss-Duplicate") != "" || s.log.items[0].Result != "已跳过重复" {
 		t.Fatal("duplicate exposed to guest or not recorded by host")
 	}
 	call("POST", "upload?name=private.txt", "xyz", 200)
 	call("POST", "message", `{"text":"hello"}`, 204)
-	files, err := d.Files("")
+	files, err := d.Files("phone")
 	if err != nil || len(files) != 2 {
 		t.Fatal(files, err)
 	}

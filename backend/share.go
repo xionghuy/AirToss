@@ -71,6 +71,7 @@ type share struct {
 	done            chan struct{}
 	clients         map[*websocket.Conn]peer
 	sessions        map[string]*session
+	visitors        visitorBook
 	log             *transferLog
 	failed          map[string]attempts
 	history         []Message
@@ -385,20 +386,11 @@ func (s *share) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "连接数量已达上限，请重新开启共享", 503)
 		return
 	}
-	name := deviceName(r.UserAgent())
-	used := map[string]bool{}
-	for _, d := range s.sessions {
-		if d.ctx.Err() == nil {
-			used[d.Name] = true
-		}
-	}
-	base := name
-	for i := 2; used[name]; i++ {
-		name = fmt.Sprintf("%s %d", base, i)
-	}
+	name, visitorID := s.visitorName(r)
 	token := rand.Text()
 	s.sessions[token] = newSession(Device{rand.Text(), name})
 	http.SetCookie(w, &http.Cookie{Name: "airtoss", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: "airtoss-visitor", Value: visitorID, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 365 * 24 * 3600})
 	w.WriteHeader(204)
 }
 
@@ -420,7 +412,7 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://"+addr+"; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://"+addr+"; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 		if r.Host != addr || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+addr) {
 			http.Error(w, "请使用电脑上显示的地址", 403)
 			return
@@ -548,7 +540,8 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 				s.upload(w, r, d, access)
 				return
 			}
-			if err := access.createFolder(s.base, r.URL.Query().Get("dir")); err != nil {
+			q := r.URL.Query()
+			if err := access.createFolder(s.base, uploadDirectory(d.Name, q.Get("dir"), q.Get("sub"))); err != nil {
 				writeError(w, err)
 				return
 			}

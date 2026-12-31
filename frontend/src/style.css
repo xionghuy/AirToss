@@ -347,6 +347,15 @@ header {
 .panel .clear {
   margin-left: auto;
 }
+.historyPanel button.panelItem {
+  width: 100%;
+  height: auto;
+  font-size: inherit;
+  text-align: left;
+  border-radius: 6px;
+}
+.historyPanel button.panelItem:hover,
+.historyPanel button.panelItem:focus-visible { background: var(--pale); }
 .historyPanel .result {
   flex: none;
   text-align: right;
@@ -1003,6 +1012,11 @@ nav {
   height: 20px;
   accent-color: var(--blue);
 }
+.locateToast { display: flex; align-items: center; gap: 14px; width: max-content; }
+.locateToast span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.locateToast button { pointer-events: auto; color: #a9d7ff; flex: none; font-weight: 600; padding: 4px 0; }
+.item.fresh { background: var(--pale); border-radius: 10px; }
+.item.fresh .file > .clip { color: var(--blue); }
 .item.chosen {
   background: var(--pale);
 }

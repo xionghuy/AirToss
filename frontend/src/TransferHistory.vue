@@ -14,6 +14,14 @@ function sentInFull(t: HistoryItem) {
   // The host checks byte counts. Older successful streams may lack a total.
   return t.result === '已完成' || (t.result === '已发送' && !t.total)
 }
+async function locate(item: HistoryItem) {
+  if (!item.fileID) return
+  try {
+    await desktop!.FileAction(item, 'locate', '')
+  } catch (e) {
+    emit('tell', e)
+  }
+}
 async function loadHistory() {
   const id = ++query
   try {
@@ -71,10 +79,11 @@ watch(open, (visible, _, onCleanup) => {
         <button aria-label="关闭传输记录" @click="open = false"><X :size="16" /></button>
       </div>
       <small v-if="history.unsaved" class="warn">无法写入记录，最新记录仅本次可见</small>
-      <small v-else>仅本机保留最近 100 条 · 发送成功表示主机已发完文件</small>
+      <small v-else>仅本机保留最近 100 条 · 点击新上传或导入记录定位文件</small>
       <div class="panelScroll">
         <div v-if="!history.items.length" class="noHistory">暂无传输记录</div>
-        <div v-for="(t, i) in history.items" :key="i" class="row panelItem">
+        <component v-for="(t, i) in history.items" :is="t.fileID ? 'button' : 'div'" :key="i" class="row panelItem"
+          :title="t.fileID ? `定位：${[t.dir, t.name].filter(Boolean).join('/')}` : undefined" @click="locate(t)">
           <component :is="t.kind === '导入' ? FolderInput : t.kind === '上传' ? ArrowUpFromLine : ArrowDownToLine" />
           <div class="grow">
             <div class="clip" :title="t.name">{{ t.name }}</div>
@@ -91,7 +100,7 @@ watch(open, (visible, _, onCleanup) => {
             <small :title="new Date(t.time).toLocaleString('zh-CN')">{{ new Date(t.time).toLocaleString('zh-CN',
               { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) }}</small>
           </div>
-        </div>
+        </component>
       </div>
     </div>
   </template>

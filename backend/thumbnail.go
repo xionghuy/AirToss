@@ -10,6 +10,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 
 	_ "golang.org/x/image/bmp"
@@ -17,6 +20,10 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
+type thumbResult struct {
+	data    []byte
+	seconds int64
+}
 type thumbKey struct {
 	path           string
 	size, modified int64
@@ -24,14 +31,14 @@ type thumbKey struct {
 
 var thumbs = struct {
 	sync.Mutex
-	data  map[thumbKey][]byte
+	data  map[thumbKey]thumbResult
 	slots chan struct{}
-}{data: make(map[thumbKey][]byte), slots: make(chan struct{}, 2)}
+}{data: make(map[thumbKey]thumbResult), slots: make(chan struct{}, 2)}
 
 func thumbnail(w http.ResponseWriter, r *http.Request, file *os.File, st os.FileInfo) bool {
 	key := thumbKey{file.Name(), st.Size(), st.ModTime().UnixNano()}
 	thumbs.Lock()
-	data, ok := thumbs.data[key]
+	result, ok := thumbs.data[key]
 	thumbs.Unlock()
 	if !ok {
 		select {
@@ -39,7 +46,11 @@ func thumbnail(w http.ResponseWriter, r *http.Request, file *os.File, st os.File
 		case <-r.Context().Done():
 			return false
 		}
-		data = makeThumbnail(file, st.Size())
+		if isVideo(strings.ToLower(filepath.Ext(file.Name()))) {
+			result = videoThumbnail(file, st.Size())
+		} else {
+			result.data = makeThumbnail(file, st.Size())
+		}
 		<-thumbs.slots
 		thumbs.Lock()
 		if len(thumbs.data) >= 256 {
@@ -48,9 +59,13 @@ func thumbnail(w http.ResponseWriter, r *http.Request, file *os.File, st os.File
 				break
 			}
 		}
-		thumbs.data[key] = data
+		thumbs.data[key] = result
 		thumbs.Unlock()
 	}
+	if result.seconds > 0 {
+		w.Header().Set("X-AirToss-Duration", strconv.FormatInt(result.seconds, 10))
+	}
+	data := result.data
 	if len(data) == 0 {
 		return false
 	}
@@ -73,6 +88,9 @@ func makeThumbnail(file io.ReaderAt, size int64) []byte {
 	if err != nil {
 		return nil
 	}
+	return encodeThumbnail(src)
+}
+func encodeThumbnail(src image.Image) []byte {
 	b := src.Bounds()
 	side := min(b.Dx(), b.Dy())
 	x, y := b.Min.X+(b.Dx()-side)/2, b.Min.Y+(b.Dy()-side)/2

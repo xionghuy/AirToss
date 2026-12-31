@@ -47,29 +47,29 @@ func TestFolderUploadRetryAndArchive(t *testing.T) {
 		return w.Body.Bytes()
 	}
 	call("one", "POST", "folder?dir=photos/empty", "", "", 204)
-	if !isDirectory(filepath.Join(base, "photos", "empty")) {
+	if !isDirectory(filepath.Join(base, "phone", "photos", "empty")) {
 		t.Fatal("empty folder missing")
 	}
 	for range 2 {
 		call("one", "POST", "upload?sub=photos/day1&name=春.txt", "abc", "first", 200)
 	}
 	call("one", "POST", "upload?sub=photos/day1&name=B.txt", "def", "second", 200)
-	files, err := listing(base, "photos/day1")
+	files, err := listing(base, "phone/photos/day1")
 	if err != nil || len(files) != 2 || len(receipts) != 2 {
 		t.Fatalf("unexpected files or duplicate receipt: %v %v %v", files, receipts, err)
 	}
-	call("one", "GET", "file?dir=photos/day1&name=B.txt&preview=1", "", "", 200)
-	call("one", "HEAD", "file?dir=photos/day1&name=B.txt", "", "", 200)
+	call("one", "GET", "file?dir=phone/photos/day1&name=B.txt&preview=1", "", "", 200)
+	call("one", "HEAD", "file?dir=phone/photos/day1&name=B.txt", "", "", 200)
 	if len(s.log.items) != 2 || s.log.items[1].Name != "春.txt" || s.log.items[1].Peer != "phone" {
 		t.Fatalf("retry, preview or HEAD changed transfer history: %+v", s.log.items)
 	}
 	call("one", "POST", "folder?dir=photos/../other", "", "", 400)
-	call("one", "POST", "archive", "", `{"names":["photos"]}`, 400)
+	call("one", "POST", "archive", "", `{"dir":"phone","names":["photos"]}`, 400)
 	call("one", "POST", "archive", "", `{"folder":"../photos"}`, 400)
 	call("one", "POST", "archive", "", `{"folder":"photos","names":["one"]}`, 400)
-	call("one", "POST", "archive", "", `{"dir":"photos/day1","folder":"B.txt"}`, 400)
-	call("one", "POST", "archive", "", `{"dir":"photos/day1","names":["B.txt","B.txt"]}`, 400)
-	body := `{"dir":"photos/day1","names":["春.txt","B.txt"]}`
+	call("one", "POST", "archive", "", `{"dir":"phone/photos/day1","folder":"B.txt"}`, 400)
+	call("one", "POST", "archive", "", `{"dir":"phone/photos/day1","names":["B.txt","B.txt"]}`, 400)
+	body := `{"dir":"phone/photos/day1","names":["春.txt","B.txt"]}`
 	call("", "POST", "archive", "", body, 401)
 	var id string
 	if json.Unmarshal(call("one", "POST", "archive", "", body, 200), &id) != nil || id == "" {
@@ -94,10 +94,10 @@ func TestFolderUploadRetryAndArchive(t *testing.T) {
 			t.Fatalf("wrong ZIP content for %s: %v", name, err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(base, "photos", ".hidden"), []byte("skip"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(base, "phone", "photos", ".hidden"), []byte("skip"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(call("one", "POST", "archive", "", `{"folder":"photos"}`, 200), &id); err != nil {
+	if err := json.Unmarshal(call("one", "POST", "archive", "", `{"dir":"phone","folder":"photos"}`, 200), &id); err != nil {
 		t.Fatal(err)
 	}
 	url = "archive?id=" + id

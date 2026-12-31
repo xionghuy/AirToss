@@ -199,11 +199,11 @@ func TestTransferAndMessages(t *testing.T) {
 	data := strings.Repeat("一二三", 100000)
 	call("POST", "upload"+q, data, 200)
 	expectEvent("files")
-	if !bytes.Equal(call("GET", "file"+q, "", 200), []byte(data)) {
+	if !bytes.Equal(call("GET", "file"+q+"&dir=浏览器", "", 200), []byte(data)) {
 		t.Fatal("download differs")
 	}
 	var items []Entry
-	if json.Unmarshal(call("GET", "files", "", 200), &items) != nil || len(items) != 1 || !items[0].Image {
+	if json.Unmarshal(call("GET", "files?dir=浏览器", "", 200), &items) != nil || len(items) != 1 || !items[0].Image {
 		t.Fatal(items)
 	}
 	if items[0].Time != 1653472650123 {

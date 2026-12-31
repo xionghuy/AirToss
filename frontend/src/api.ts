@@ -10,7 +10,7 @@ export type ImportItem = { source: string; dir: string; folder: boolean; size: n
 export type Entry = { name: string; dir: boolean; size: number; time: number; image: boolean }
 type Device = { id: string; name: string; ip: string }
 export type TransferHistory = {
-  items: { kind: string; name: string; bytes: number; total?: number; time: number; peer: string; result: string }[]
+  items: { dir?: string; fileID?: string; kind: string; name: string; bytes: number; total?: number; time: number; peer: string; result: string }[]
   unsaved: boolean
 }
 export type State = {
@@ -23,12 +23,14 @@ export type State = {
   messages: { from: string; to: string; name: string; text: string; time: number }[]
   config?: Config
   running?: boolean
+  visitorsUnsaved?: boolean
   addresses?: { url: string; qr: string }[]
   networkIssue?: string
   code?: string
   expires?: number
 }
-export type SavedFile = { name: string; duplicate: boolean }
+export type FileTarget = { name: string; dir?: string; fileID?: string }
+export type SavedFile = FileTarget & { duplicate: boolean }
 type Native = {
   State(): Promise<State>
   Start(): Promise<void>
@@ -49,6 +51,8 @@ type Native = {
   Files(dir: string): Promise<Entry[]>
   Send(target: string, text: string, id: string): Promise<void>
   Open(dir: string, name: string): Promise<void>
+  FileTarget(dir: string, name: string): Promise<FileTarget>
+  FileAction(file: FileTarget, action: 'locate' | 'open' | 'path' | 'rename' | 'delete', next: string): Promise<string>
 }
 declare global {
   interface Window {
@@ -107,7 +111,11 @@ export function upload(dir: string, sub: string, file: File, id: string, progres
     xhr.onload = () => {
       if (xhr.status !== 200) return reject(new RequestError(xhr.status, xhr.responseText.trim()))
       try {
-        resolve({ name: JSON.parse(xhr.responseText), duplicate: xhr.getResponseHeader('X-AirToss-Duplicate') === '1' })
+        resolve({
+          name: JSON.parse(xhr.responseText), duplicate: xhr.getResponseHeader('X-AirToss-Duplicate') === '1',
+          dir: decodeURIComponent(xhr.getResponseHeader('X-AirToss-Dir') || ''),
+          fileID: xhr.getResponseHeader('X-AirToss-File') || undefined,
+        })
       } catch {
         reject(new Error('未收到传输确认，请重试'))
       }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -130,6 +131,9 @@ func (d *Desktop) pasteImage(w http.ResponseWriter, r *http.Request) {
 	if !stored.Duplicate {
 		d.queueFiles()
 	}
+	if stored.Duplicate && stored.FileID != "" {
+		w.Header().Set("X-AirToss-File", stored.FileID)
+	}
 	replySaved(w, stored)
 }
 
@@ -177,6 +181,9 @@ func writeError(w http.ResponseWriter, err error) {
 type uploadKey struct{ device, id string }
 
 func replySaved(w http.ResponseWriter, file savedFile) {
+	if file.Dir != "" {
+		w.Header().Set("X-AirToss-Dir", url.PathEscape(file.Dir))
+	}
 	if file.Duplicate {
 		w.Header().Set("X-AirToss-Duplicate", "1")
 	}
@@ -240,14 +247,8 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, device Device, ac
 		s.uploads[key] = &uploadResult{}
 		s.mu.Unlock()
 	}
-	var err error
-	if sub := q.Get("sub"); sub != "" {
-		if dir != "" {
-			dir += "/"
-		}
-		dir += sub
-		err = access.createFolder(s.base, dir)
-	}
+	dir = uploadDirectory(device.Name, dir, q.Get("sub"))
+	err := access.createFolder(s.base, dir)
 	var stored savedFile
 	if err == nil {
 		times := uploadTimes(r.Header.Get("X-AirToss-Modified"))

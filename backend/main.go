@@ -45,6 +45,7 @@ type Config struct {
 	Minutes    int    `json:"minutes"`
 }
 type LocalState struct {
+	VisitorsUnsaved bool `json:"visitorsUnsaved,omitempty"`
 	Snapshot
 	Config       Config        `json:"config"`
 	Running      bool          `json:"running"`
@@ -88,6 +89,7 @@ func newDesktop() *Desktop {
 	removeLegacyLoginEntry(`Software\Microsoft\Windows\CurrentVersion\Run`, dir)
 	d.initStorage(home, appdata, dir)
 	d.log = openTransferLog(filepath.Dir(d.cfgFile), func() { wr.EventsEmit(d.ctx, "history") })
+	d.log.savedEvent = func(t Transfer) { wr.EventsEmit(d.ctx, "saved", t) }
 	return d
 }
 
@@ -213,6 +215,9 @@ func (d *Desktop) State() LocalState {
 		out.Snapshot = s.snapshot("host")
 		out.Running = true
 		out.Addresses, out.NetworkIssue = s.networkState()
+		s.mu.Lock()
+		out.VisitorsUnsaved = s.visitors.unsaved
+		s.mu.Unlock()
 		out.Code = s.pin
 		out.Expires = d.expires
 	}
@@ -245,6 +250,7 @@ func (d *Desktop) Configure(cfg Config) error {
 	}
 	if changed && d.ctx != nil {
 		d.watchFolder()
+		go cleanTransfers(d.cfg.Folder)
 	}
 	return nil
 }
@@ -338,6 +344,7 @@ func (d *Desktop) Start() error {
 	s.fileUpdate = d.queueFiles
 	s.uploaded = d.receivedFile
 	s.log = d.log
+	s.visitors = loadVisitors(filepath.Dir(d.cfgFile))
 	s.updateAddresses(addrs)
 	if active, issue := s.networkState(); len(active) == 0 {
 		s.close()
@@ -391,7 +398,10 @@ func (d *Desktop) Open(rel, name string) error {
 	if !validName(name) {
 		return errors.New("文件名不可用")
 	}
-	return exec.Command("explorer.exe", "/select,", filepath.Join(dir, name)).Start()
+	return selectInExplorer(filepath.Join(dir, name))
+}
+func selectInExplorer(path string) error {
+	return exec.Command("explorer.exe", "/select,", path).Start()
 }
 
 func (d *Desktop) Import(rel, source string) (stored savedFile, err error) {
@@ -416,7 +426,7 @@ func (d *Desktop) Import(rel, source string) (stored savedFile, err error) {
 	}
 	defer func() { d.log.saved("导入", "本机", name, stored, info.Size(), err) }()
 	if strings.EqualFold(filepath.Clean(source), filepath.Join(base, filepath.FromSlash(rel), name)) {
-		return savedFile{Name: name, Duplicate: true}, nil
+		return describeSaved(base, rel, name, true), nil
 	}
 	f, err := os.Open(source)
 	if err != nil {
@@ -457,6 +467,7 @@ func appOptions(d *Desktop) *options.App {
 			d.ctx = ctx
 			d.mu.Lock()
 			d.watchFolder()
+			go cleanTransfers(d.cfg.Folder)
 			d.mu.Unlock()
 			go tray.run(ctx, d)
 		},

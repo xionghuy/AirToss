@@ -62,10 +62,10 @@ func TestReadOnlySwitch(t *testing.T) {
 	}
 	call("POST", "upload?name=blocked.txt", "blocked", 403)
 	call("POST", "folder?dir=blocked", "", 403)
-	if got := call("GET", "file?dir=photos&name=a.txt", "", 200); got != "data" {
+	if got := call("GET", "file?dir=phone/photos&name=a.txt", "", 200); got != "data" {
 		t.Fatal("download was affected by the mode change")
 	}
-	call("POST", "archive", `{"folder":"photos"}`, 200)
+	call("POST", "archive", `{"dir":"phone","folder":"photos"}`, 200)
 	call("POST", "message", `{"text":"hello"}`, 204)
 	if !strings.Contains(call("GET", "state", "", 200), `"readOnly":true`) {
 		t.Fatal("existing guest did not see read-only state")
@@ -73,7 +73,7 @@ func TestReadOnlySwitch(t *testing.T) {
 	if after := reopened.State(); after.Code != before.Code || after.Expires != before.Expires || len(after.Messages) != 1 {
 		t.Fatal("changing permissions reset PIN, expiry or chat")
 	}
-	reopened.cfgFile = filepath.Join(cfg.Folder, "photos", "a.txt", "settings.json")
+	reopened.cfgFile = filepath.Join(cfg.Folder, "phone", "photos", "a.txt", "settings.json")
 	if reopened.SetReadOnly(false) == nil || !reopened.State().ReadOnly {
 		t.Fatal("failed config write changed active permissions")
 	}
@@ -113,7 +113,7 @@ func TestReadOnlyInterruptsUpload(t *testing.T) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		files, _ := filepath.Glob(filepath.Join(cfg.Folder, "*.part"))
+		files, _ := filepath.Glob(filepath.Join(cfg.Folder, "phone", "*.part"))
 		if len(files) == 1 {
 			break
 		}
@@ -135,7 +135,7 @@ func TestReadOnlyInterruptsUpload(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the server was still waiting for the rest of the upload")
 	}
-	if files, err := os.ReadDir(cfg.Folder); err != nil || len(files) != 0 {
+	if files, err := os.ReadDir(filepath.Join(cfg.Folder, "phone")); err != nil || len(files) != 0 {
 		t.Fatalf("interrupted upload left files: %v %v", files, err)
 	}
 }
