@@ -478,7 +478,7 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 		s.mu.Unlock()
 		if draining {
 			switch r.URL.Path {
-			case "/api/state", "/api/live", "/api/upload", "/api/cancel":
+			case "/api/state", "/api/live", "/api/upload", "/api/upload-progress", "/api/cancel":
 			default:
 				expiredRequest(w)
 				return
@@ -557,6 +557,8 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 			s.downloadArchive(w, r, d)
 		case "POST /api/space":
 			s.preflight(w, r, d)
+		case "GET /api/upload-progress":
+			s.uploadProgress(w, r, d)
 		case "POST /api/cancel":
 			s.cancelUpload(w, r, d)
 		case "POST /api/folder", "POST /api/upload":

@@ -279,7 +279,11 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, visitor *session,
 	defer cancel()
 	r = r.WithContext(ctx)
 	control := http.NewResponseController(w)
-	r.Body = &uploadReader{ReadCloser: r.Body, control: control}
+	timeout := transferIdleTimeout
+	if spec.chunked {
+		timeout = resumableReadTimeout
+	}
+	r.Body = &uploadReader{ReadCloser: r.Body, control: control, timeout: timeout}
 	defer control.SetReadDeadline(time.Time{})
 	interrupt := sync.OnceFunc(func() { cancel(); _ = http.NewResponseController(w).SetReadDeadline(time.Now()) })
 	stopTask := context.AfterFunc(task.ctx, interrupt)
@@ -341,6 +345,8 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, visitor *session,
 			parked = true
 			if err != nil {
 				if spec.jsonAck && errors.Is(err, errInterrupted) {
+					// Don't reuse a connection with an incomplete request body.
+					w.Header().Set("Connection", "close")
 					http.Error(w, err.Error(), http.StatusServiceUnavailable)
 				} else {
 					writeError(w, err)

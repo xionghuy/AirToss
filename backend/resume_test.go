@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestUploadCheckpoints(t *testing.T) {
@@ -137,5 +139,119 @@ func TestJSONCheckpointAfterLostReply(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(d.cfg.Folder, "iPhone", name))
 	if err != nil || string(b) != first+second+tail {
 		t.Fatal("incorrect resumed file", err)
+	}
+}
+
+func TestStreamResumeFromCompleteBlocks(t *testing.T) {
+	d, _ := transferFixture(t)
+	h := d.active.handler(assets, "test")
+	const total = 2*chunkSize + 599
+	const id = "iphone-stream"
+	call := func(owner, phase string, offset int, body []byte, declared int, code int) string {
+		t.Helper()
+		r := httptest.NewRequest("POST", "http://test/api/upload?name=clip.mov&phase="+phase, bytes.NewReader(body))
+		if phase == "progress" {
+			r.Method = "GET"
+			r.URL.Path = "/api/upload-progress"
+		}
+		r.AddCookie(&http.Cookie{Name: "airtoss", Value: owner})
+		r.ContentLength = int64(declared)
+		r.Header.Set("X-AirToss", "1")
+		r.Header.Set("X-AirToss-Ack", "json")
+		r.Header.Set("X-AirToss-Size", strconv.Itoa(total))
+		r.Header.Set("X-AirToss-Offset", strconv.Itoa(offset))
+		r.Header.Set("X-AirToss-Transfer", id)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != code {
+			t.Fatalf("%s: got %d want %d: %s", phase, w.Code, code, w.Body.String())
+		}
+		return strings.TrimSpace(w.Body.String())
+	}
+	content := make([]byte, total)
+	for i := range content {
+		content[i] = byte(i % 251)
+	}
+	call("one", "stream", 0, nil, total-1, 400)
+	call("one", "part", 0, nil, total, 400)
+	if len(d.Activity().Tasks) != 0 {
+		t.Fatal("invalid bodies admitted")
+	}
+	call("one", "stream", 0, content[:chunkSize+123], total, 503)
+	if got := call("one", "probe", 0, nil, 0, 200); got != `{"offset":4194304}` {
+		t.Fatal(got)
+	}
+	if got := call("one", "progress", 0, nil, 0, 200); got != "4194304" {
+		t.Fatal(got)
+	}
+	if got := call("two", "progress", 0, nil, 0, 200); got != "0" {
+		t.Fatal("cross-device progress", got)
+	}
+	if len(d.History().Items) != 0 {
+		t.Fatal("interruption logged as completion")
+	}
+	for offset := chunkSize; offset < total; offset += 1 << 20 {
+		piece := content[offset:min(offset+(1<<20), total)]
+		call("one", "part", offset, piece, len(piece), 200)
+	}
+	if got := call("one", "probe", 0, nil, 0, 200); got != `"clip.mov"` {
+		t.Fatal(got)
+	}
+	saved, err := os.ReadFile(filepath.Join(d.cfg.Folder, "iPhone", "clip.mov"))
+	if err != nil || !bytes.Equal(saved, content) || len(d.History().Items) != 1 || len(d.Activity().Tasks) != 0 {
+		t.Fatal("invalid resumed stream", err)
+	}
+}
+
+func TestCancelActiveStream(t *testing.T) {
+	d, call := transferFixture(t)
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Config.Handler = d.active.handler(assets, srv.Listener.Addr().String())
+	srv.Start()
+	defer srv.Close()
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	req, err := http.NewRequest("POST", srv.URL+"/api/upload?name=cancel.mov&phase=stream", reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: "airtoss", Value: "one"})
+	req.ContentLength = 3 * chunkSize
+	req.Header.Set("X-AirToss", "1")
+	req.Header.Set("X-AirToss-Transfer", "job")
+	req.Header.Set("X-AirToss-Size", strconv.FormatInt(req.ContentLength, 10))
+	req.Header.Set("X-AirToss-Offset", "0")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		res, err := srv.Client().Do(req)
+		if err == nil {
+			res.Body.Close()
+		}
+	}()
+	if _, err := writer.Write(make([]byte, chunkSize+65536)); err != nil {
+		t.Fatal(err)
+	}
+	waitTransferState(t, func() bool {
+		tasks := d.Activity().Tasks
+		return len(tasks) == 1 && tasks[0].Bytes > chunkSize
+	})
+	call("one", "cancel?id=job", "", -1)
+	waitTransferState(t, func() bool { return len(d.Activity().Tasks) == 0 })
+	writer.Close()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("stream still blocked after cancel")
+	}
+	files, err := os.ReadDir(filepath.Join(d.cfg.Folder, "iPhone"))
+	if err != nil || len(files) != 0 {
+		t.Fatal("cancel left files", files, err)
+	}
+	if items := d.History().Items; len(items) != 1 || items[0].Result != "已取消" {
+		t.Fatal(items)
+	}
+	if got := call("one", "upload?name=cancel.mov&phase=probe", "", 0).Header().Get("X-AirToss-Offset"); got != "0" {
+		t.Fatal("cancelled transfer resumed", got)
 	}
 }

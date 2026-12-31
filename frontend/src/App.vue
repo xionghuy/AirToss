@@ -44,6 +44,7 @@ import {
 } from 'lucide-vue-next'
 import {
   desktop,
+  ios,
   runtime,
   type Config,
   type FileTarget,
@@ -125,10 +126,6 @@ const endpoint = computed(() => addresses.value.find(a => a.url === selectedURL.
 const addressOptions = computed(() => addresses.value.map(({ url }) => ({
   id: url, name: url.slice(7, -1), icon: Network,
 })))
-const ios =
-  !desktop &&
-  (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
 // Safari already asks before saving. Keep file details inline on iOS.
 const useDownloadDialog = !desktop && !ios && /Android|Mobi/i.test(navigator.userAgent)
 const expandedFile = ref('')

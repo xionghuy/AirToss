@@ -317,16 +317,21 @@ func (d *Desktop) CancelImport(id string) {
 // total duration limit on large files or on local duplicate detection.
 const transferIdleTimeout = 2 * time.Minute
 
+// Release the writer before the browser probes after 12 seconds of silence.
+// These requests can be resumed, unlike a one-shot small file upload.
+const resumableReadTimeout = 8 * time.Second
+
 type uploadReader struct {
 	io.ReadCloser
 	control *http.ResponseController
+	timeout time.Duration
 	next    time.Time
 }
 
 func (body *uploadReader) Read(p []byte) (int, error) {
-	if time.Now().After(body.next) {
-		_ = body.control.SetReadDeadline(time.Now().Add(transferIdleTimeout))
-		body.next = time.Now().Add(5 * time.Second)
+	if now := time.Now(); now.After(body.next) {
+		_ = body.control.SetReadDeadline(now.Add(body.timeout))
+		body.next = now.Add(min(body.timeout/8, 5*time.Second))
 	}
 	return body.ReadCloser.Read(p)
 }

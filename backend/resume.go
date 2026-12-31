@@ -38,7 +38,8 @@ func parseUpload(r *http.Request, dir, name, id string) (uploadSpec, error) {
 		return spec, nil
 	}
 	size, e := strconv.ParseInt(r.Header.Get("X-AirToss-Size"), 10, 64)
-	if id == "" || e != nil || size <= 0 || (phase != "part" && phase != "probe") {
+	stream := phase == "stream"
+	if id == "" || e != nil || size <= 0 || (phase != "part" && phase != "probe" && !stream) {
 		return spec, errors.New("续传参数无效")
 	}
 	spec.info.size = size
@@ -52,7 +53,8 @@ func parseUpload(r *http.Request, dir, name, id string) (uploadSpec, error) {
 		return spec, nil
 	}
 	offset, e := strconv.ParseInt(r.Header.Get("X-AirToss-Offset"), 10, 64)
-	if e != nil || offset < 0 || offset >= size || r.ContentLength <= 0 || r.ContentLength > chunkSize || r.ContentLength > size-offset {
+	if e != nil || offset < 0 || offset >= size || r.ContentLength <= 0 || r.ContentLength > size-offset ||
+		(!stream && r.ContentLength > chunkSize) || (stream && r.ContentLength != size-offset) {
 		return spec, errors.New("分片位置或长度无效")
 	}
 	spec.offset = offset
@@ -71,6 +73,20 @@ func (spec uploadSpec) replyOffset(w http.ResponseWriter, n int64) {
 	}
 	w.Header().Set("X-AirToss-Offset", strconv.FormatInt(n, 10))
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// The live counter can include an unfinished block. It is for display only;
+// a resume must still probe the parked checkpoint under the writer lock.
+func (s *share) uploadProgress(w http.ResponseWriter, r *http.Request, d Device) {
+	key := uploadKey{d.ID, r.Header.Get("X-AirToss-Transfer")}
+	s.mu.Lock()
+	entry := s.uploads[key]
+	var received int64
+	if entry != nil && entry.task != nil {
+		received = entry.task.snapshot().Bytes
+	}
+	s.mu.Unlock()
+	reply(w, received)
 }
 
 // Only one writer can own a transfer at a time. Probes never create files.
@@ -143,11 +159,21 @@ func (s *share) claimUpload(w http.ResponseWriter, key uploadKey, spec uploadSpe
 func (part *partialUpload) receive(r *http.Request, task *activity, access *writeAccess) (savedFile, error) {
 	stage := part.stage
 	buf := make([]byte, 256*1024)
-	err := stage.appendBody(r.Context(), r.Body, r.ContentLength, buf, saveOptions{access: access, report: func(n int64) { task.update(stage.written+n, part.info.size) }})
-	if err != nil {
+	// A single HTTP upload can cover many checkpoints. Keep only complete
+	// blocks on disconnect, using the same stage and offset as part requests.
+	opts := saveOptions{access: access, report: func(n int64) {
+		task.update(stage.written+n, part.info.size)
+	}}
+	remaining := r.ContentLength
+	for remaining > 0 {
+		length := min(remaining, int64(chunkSize))
+		err := stage.appendBody(r.Context(), io.LimitReader(r.Body, length), length, buf, opts)
+		if err == nil {
+			remaining -= length
+			continue
+		}
 		if errors.Is(err, errInterrupted) || r.Context().Err() != nil {
-			// A short request is not a checkpoint. Roll back to the last fully
-			// acknowledged boundary before allowing another request to write.
+			// Discard the incomplete block before a new writer can resume.
 			if stage.file.Truncate(stage.written) == nil {
 				if _, seekErr := stage.file.Seek(stage.written, io.SeekStart); seekErr == nil {
 					return savedFile{}, errInterrupted
@@ -160,6 +186,7 @@ func (part *partialUpload) receive(r *http.Request, task *activity, access *writ
 	if stage.written < part.info.size {
 		return savedFile{}, nil
 	}
+	task.update(stage.written, part.info.size)
 	// After the last full body, losing the HTTP connection must not discard the
 	// entire file during duplicate detection. Disconnect and revocation still apply.
 	return stage.publish(task.ctx, buf, uploadTimes(part.info.modified), access)
