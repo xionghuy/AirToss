@@ -26,7 +26,7 @@ func TestSharingPreferencesOnLaunch(t *testing.T) {
 	if cfg := d.State().Config; cfg.Temporary || cfg.ReadOnly || cfg.PINMode != pinRandom {
 		t.Fatalf("unexpected first launch defaults: %+v", cfg)
 	}
-	if err := d.SetTemporary(true, 60); err != nil {
+	if err := d.SetTemporary(true, 30); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.SetReadOnly(true); err != nil {
@@ -35,7 +35,7 @@ func TestSharingPreferencesOnLaunch(t *testing.T) {
 	if err := d.Configure(Config{Folder: d.folder(), PINMode: pinNone}); err != nil {
 		t.Fatal(err)
 	}
-	if cfg := open().State().Config; !cfg.Temporary || cfg.Minutes != 60 || !cfg.ReadOnly || cfg.PINMode != pinNone {
+	if cfg := open().State().Config; !cfg.Temporary || cfg.Minutes != 30 || !cfg.ReadOnly || cfg.PINMode != pinNone {
 		t.Fatalf("saved sharing preferences were not restored: %+v", cfg)
 	}
 }
@@ -44,7 +44,8 @@ func TestPortableStorage(t *testing.T) {
 	home, appdata, dir := t.TempDir(), t.TempDir(), t.TempDir()
 	old := filepath.Join(home, "Documents", appName)
 	prev := &Desktop{cfgFile: filepath.Join(appdata, appName, "settings.json")}
-	if err := prev.saveConfig(Config{Folder: old, PINMode: pinFixed, ReadOnly: true}); err != nil {
+	oldConfig := Config{Folder: old, PINMode: pinNone, Temporary: true, Minutes: 30, ReadOnly: true, Dark: true}
+	if err := prev.saveConfig(oldConfig); err != nil {
 		t.Fatal(err)
 	}
 	open := func(dir string) *Desktop {
@@ -53,10 +54,16 @@ func TestPortableStorage(t *testing.T) {
 		return d
 	}
 	d := open(dir)
-	if !d.portable || d.folder() != filepath.Join(dir, "共享文件") || !isDirectory(d.folder()) || !d.cfg.ReadOnly || d.cfg.PINMode != pinFixed {
+	if !d.portable || d.folder() != filepath.Join(dir, "共享文件") || !isDirectory(d.folder()) || !d.cfg.Dark {
 		t.Fatal(d.State())
 	}
-	if err := d.SetDark(true); err != nil {
+	if d.cfg.Temporary || d.cfg.ReadOnly || d.cfg.PINMode != pinRandom {
+		t.Fatalf("old per-user sharing options leaked into a new portable setup: %+v", d.cfg)
+	}
+	if err := d.SetTemporary(true, 60); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Configure(Config{Folder: d.folder(), PINMode: pinFixed}); err != nil {
 		t.Fatal(err)
 	}
 	other := t.TempDir()
@@ -71,18 +78,22 @@ func TestPortableStorage(t *testing.T) {
 	if !moved.cfg.Dark || moved.folder() != filepath.Join(other, "共享文件") || !isDirectory(moved.folder()) {
 		t.Fatal("portable folder did not follow the program")
 	}
+	if !moved.cfg.Temporary || moved.cfg.Minutes != 60 || moved.cfg.PINMode != pinFixed {
+		t.Fatalf("lost local sharing preferences: %+v", moved.cfg)
+	}
 	prev.loadConfig()
-	if prev.cfg.Dark || prev.folder() != old {
+	if prev.cfg != oldConfig {
 		t.Fatal("old settings changed")
 	}
 	custom := t.TempDir()
-	if err := prev.saveConfig(Config{Folder: custom, PINMode: pinRandom}); err != nil {
+	oldConfig.Folder = custom
+	if err := prev.saveConfig(oldConfig); err != nil {
 		t.Fatal(err)
 	}
 	if open(t.TempDir()).folder() != custom {
 		t.Fatal("custom share lost during upgrade")
 	}
-	if fallback := open(d.cfgFile); fallback.portable || fallback.folder() != custom {
+	if fallback := open(d.cfgFile); fallback.portable || fallback.cfg != oldConfig {
 		t.Fatal("cannot fall back when executable directory is unavailable")
 	}
 }

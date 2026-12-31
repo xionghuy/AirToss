@@ -111,9 +111,13 @@ func removeLegacyLoginEntry(key, dir string) {
 	}
 }
 
+func defaultConfig(folder string, dark bool) Config {
+	return Config{Folder: folder, PINMode: pinRandom, Dark: dark}
+}
+
 func (d *Desktop) initStorage(home, appdata, dir string) {
 	old := filepath.Join(home, "Documents", appName)
-	d.cfg = Config{Folder: old, PINMode: pinRandom, Dark: d.cfg.Dark}
+	d.cfg = defaultConfig(old, d.cfg.Dark)
 	d.cfgFile = filepath.Join(appdata, appName, "settings.json")
 	local := filepath.Join(dir, ".airtoss-settings.json")
 	folder := filepath.Join(dir, "共享文件")
@@ -125,10 +129,11 @@ func (d *Desktop) initStorage(home, appdata, dir string) {
 		}
 		return
 	}
-	// Import preferences once. Never move files or overwrite the old settings.
+	// A new portable config inherits only the folder and theme. Keep the full
+	// per-user config for fallback if the portable directory is not writable.
 	d.loadUserSettings(home, appdata)
 	if filepath.IsAbs(dir) {
-		portable := &Desktop{cfg: d.cfg, cfgFile: local, portable: true}
+		portable := &Desktop{cfg: defaultConfig(d.cfg.Folder, d.cfg.Dark), cfgFile: local, portable: true}
 		if strings.EqualFold(portable.cfg.Folder, old) {
 			portable.cfg.Folder = folder
 		}
