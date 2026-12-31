@@ -32,10 +32,15 @@
 [data-theme='dark'] .details i {
   border-color: #40516a;
 }
-[data-theme='dark'] :is(.outline, .pin, .pin.inactive, .idle) {
+[data-theme='dark'] :is(.outline, .idle) {
   border-color: #354e72;
   background: #0d1a2d;
   color: #accbff;
+}
+[data-theme='dark'] .pin {
+  background: #182e50;
+  border-color: #384e6f;
+  color: #aecbfa;
 }
 [data-theme='dark'] .outline:not(:disabled):hover {
   background: #223d67;

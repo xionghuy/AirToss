@@ -173,7 +173,7 @@ const recipients = computed(() => [
 ])
 const pinModes = [
   { id: 'random', name: '随机生成', hint: '每次开启共享时更新', caption: '随机 PIN 码', icon: Shuffle },
-  { id: 'fixed', name: '固定密码', hint: '始终为 0000', caption: '固定 PIN 码 0000', icon: LockKeyhole },
+  { id: 'fixed', name: '固定密码', hint: '始终为 0000', caption: '固定 PIN 码', icon: LockKeyhole },
   { id: 'none', name: '无需 PIN 码', icon: LockKeyholeOpen },
 ] as const
 const accessModes = [
@@ -740,7 +740,7 @@ onMounted(async () => {
     <form v-else-if="locked" class="login" @submit.prevent="connect(pin)">
       <LockKeyhole />
       <h2>输入连接 PIN 码</h2>
-      <p>请输入电脑二维码旁的 4 位数字</p>
+      <p>请输入电脑二维码下方的 4 位数字</p>
       <input
         ref="pinInput"
         v-model="pin"
@@ -809,29 +809,28 @@ onMounted(async () => {
               :disabled="busy"
               @update:model-value="chooseAccess"
             />
-            <div v-if="running" class="pin" :class="{ inactive: !state.code }">
-              <LockKeyhole v-if="state.code" :size="15" />
-              PIN 码 <strong v-if="state.code">{{ state.code }}</strong><span v-else>已关闭</span>
-            </div>
-            <ChoicePicker
-              v-else-if="state.config"
-              class="pinMode"
-              label="PIN 码模式"
-              menu-id="pin-modes"
-              :options="pinModes"
-              :model-value="state.config.pinMode"
-              :disabled="busy"
-              @update:model-value="choosePIN"
-            />
           </div>
         </div>
-        <button v-if="endpoint" class="qr" title="放大二维码" @click="preview = endpoint.qr">
-          <img :src="endpoint.qr" alt="扫码访问共享目录" />
-        </button>
-        <div v-else-if="running" class="qr idle"><QrCode /><span>自动重连中</span></div>
-        <button v-else class="qr idle" @click="service" :disabled="busy">
-          <QrCode /><span>开启后扫码</span>
-        </button>
+        <div class="scanCard" :class="{ withPin: !running || state.code }">
+          <button v-if="endpoint" class="qr" title="放大二维码" @click="preview = endpoint.qr">
+            <img :src="endpoint.qr" alt="扫码访问共享目录" />
+          </button>
+          <div v-else-if="running" class="qr idle"><QrCode /><span>自动重连中</span></div>
+          <button v-else class="qr idle" @click="service" :disabled="busy">
+            <QrCode /><span>开启后扫码</span>
+          </button>
+          <ChoicePicker
+            v-if="!running && state.config"
+            class="pinMode"
+            label="PIN 码模式"
+            menu-id="pin-modes"
+            :options="pinModes"
+            :model-value="state.config.pinMode"
+            :disabled="busy"
+            @update:model-value="choosePIN"
+          />
+          <div v-else-if="state.code" class="pin"><LockKeyhole :size="13" />PIN <strong>{{ state.code }}</strong></div>
+        </div>
       </section>
       <template v-else>
         <div class="host between">
@@ -1074,8 +1073,12 @@ onMounted(async () => {
       @close="photo = undefined"
     />
     <div v-if="preview" class="veil preview" @click="preview = ''">
-      <button aria-label="关闭预览"><X /></button
-      ><img :src="preview" alt="预览" :class="{ code: preview === endpoint?.qr }" />
+      <button aria-label="关闭预览"><X /></button>
+      <div v-if="preview === endpoint?.qr" class="zoomCode">
+        <img :src="preview" alt="扫码访问共享目录" />
+        <div v-if="state.code" class="pin"><LockKeyhole :size="20" />PIN <strong>{{ state.code }}</strong></div>
+      </div>
+      <img v-else :src="preview" alt="预览" />
     </div>
     <div v-if="fallback" class="veil" @click.self="fallback = ''">
       <div class="dialog">

@@ -264,42 +264,59 @@ header {
   min-width: 0;
   max-width: 145px;
 }
-.pin {
+.scanCard {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 12px;
-  height: 36px;
-  border: 1px solid #fff;
-  border-radius: 11px;
-  background: #fffffff2;
-  color: #345c99;
-  font-size: 13px;
-  white-space: nowrap;
-  box-shadow: 0 3px 12px #4677b410;
-}
-.pin strong {
-  color: #174db6;
-  font-size: 20px;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 2px;
-  user-select: text;
-}
-.pin.inactive {
-  background: #ffffffa8;
-  color: #536d91;
-}
-.qr {
+  flex-direction: column;
+  flex: none;
+  min-width: 0;
   height: 81%;
   aspect-ratio: 1;
-  background: #fff;
   border-radius: 16px;
   box-shadow: 0 6px 22px #3a75bc19;
-  flex: none;
+}
+.scanCard.withPin {
+  height: 87.5%;
+  aspect-ratio: 6 / 7;
+}
+.qr {
+  flex: 1;
+  min-height: 0;
+  background: white;
+  border-radius: inherit;
+}
+.withPin .qr {
+  border-radius: 16px 16px 0 0;
 }
 .qr img {
   width: 82%;
   image-rendering: pixelated;
+}
+.withPin .qr img {
+  width: 80%;
+}
+.pin {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 20%;
+  border-top: 1px solid #e3edfc;
+  border-radius: 0 0 16px 16px;
+  background: #f7faff;
+  color: #466999;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.pin strong {
+  color: #174db6;
+  font-size: 1.5em;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 1.5px;
+  margin-left: 2px;
+  user-select: text;
 }
 .idle {
   display: flex;
@@ -696,11 +713,22 @@ progress {
   max-height: 88vh;
   border-radius: 10px;
 }
-.preview img.code {
+.zoomCode {
   width: min(480px, 85vw, 82vh);
-  padding: 30px;
   background: white;
+  border-radius: 16px;
+  overflow: hidden;
+}
+.zoomCode img {
+  display: block;
+  width: 100%;
+  padding: 30px;
   image-rendering: pixelated;
+}
+.zoomCode .pin {
+  height: 54px;
+  font-size: 20px;
+  gap: 10px;
 }
 .preview button {
   position: absolute;

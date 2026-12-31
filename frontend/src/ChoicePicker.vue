@@ -115,17 +115,27 @@ function navigate(e: KeyboardEvent) {
   background: #e7f0ff;
   color: var(--blue);
 }
-:is(.pinMode, .shareDuration, .accessMode) button {
+:is(.shareDuration, .accessMode) button {
   height: 36px;
   border: 1px solid white;
   background: #fffffff2;
   color: #295ba7;
   box-shadow: 0 3px 12px #4677b410;
 }
-:is(.pinMode, .shareDuration, .accessMode) button:not(:disabled):hover,
-:is(.pinMode, .shareDuration, .accessMode) button[aria-expanded='true'] {
+:is(.shareDuration, .accessMode) button:not(:disabled):hover,
+:is(.shareDuration, .accessMode) button[aria-expanded='true'] {
   background: white;
   border-color: #98bfff;
+}
+.pinMode button {
+  width: 100%;
+  gap: 4px;
+  padding: 0 5px;
+  font-size: 13px;
+  color: #295ba7;
+  background: #f7faff;
+  border-top: 1px solid #e3edfc;
+  border-radius: 0 0 16px 16px;
 }
 :is(.pinMode, .accessMode) [role='option'] {
   height: 51px;
