@@ -17,6 +17,7 @@ import (
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	winopts "github.com/wailsapp/wails/v2/pkg/options/windows"
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows/registry"
 )
@@ -26,11 +27,12 @@ var embedded embed.FS
 var assets, _ = fs.Sub(embedded, "dist")
 
 const (
-	appName   = "AirToss"
-	sharePort = 53721
-	pinNone   = "none"
-	pinRandom = "random"
-	pinFixed  = "fixed"
+	appName    = "AirToss"
+	instanceID = "local.AirToss"
+	sharePort  = 53721
+	pinNone    = "none"
+	pinRandom  = "random"
+	pinFixed   = "fixed"
 )
 
 type Config struct {
@@ -423,7 +425,8 @@ func appOptions(d *Desktop) *options.App {
 	var tray systemTray
 	return &options.App{
 		Title: appName, Frameless: true,
-		Width: minWidth, Height: minHeight,
+		Windows: &winopts.Options{WindowClassName: instanceID + ".Main"},
+		Width:   minWidth, Height: minHeight,
 		MinWidth: minWidth, MinHeight: minHeight,
 		BackgroundColour: options.NewRGB(255, 255, 255),
 		Bind:             []interface{}{d},
@@ -441,7 +444,7 @@ func appOptions(d *Desktop) *options.App {
 			d.stopEvents()
 		},
 		SingleInstanceLock: &options.SingleInstanceLock{
-			UniqueId: "local.AirToss",
+			UniqueId: instanceID,
 			OnSecondInstanceLaunch: func(options.SecondInstanceData) {
 				if tray.ready.Load() {
 					wr.WindowShow(d.ctx)
@@ -464,7 +467,9 @@ func appOptions(d *Desktop) *options.App {
 }
 
 func main() {
-	err := wails.Run(appOptions(newDesktop()))
+	opts := appOptions(newDesktop())
+	allowWindowActivation(opts.Windows.WindowClassName)
+	err := wails.Run(opts)
 	if err != nil {
 		panic(err)
 	}

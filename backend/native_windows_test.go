@@ -9,11 +9,13 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/energye/systray"
 	"github.com/wailsapp/wails/v2"
@@ -32,7 +34,30 @@ func TestTrayShare(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer windows.CoUninitialize()
-	d := &Desktop{host: "PC", cfg: Config{Folder: t.TempDir(), PINMode: pinNone}}
+	// Run with a private single-instance ID, even when the real app is in the tray.
+	d := &Desktop{host: "PC", cfg: Config{PINMode: pinNone}}
+	opts := appOptions(d)
+	if id := os.Getenv("AIRTOSS_TRAY_SECOND"); id != "" {
+		opts.SingleInstanceLock.UniqueId = id
+		opts.Windows.WindowClassName = id + ".Main"
+		// A test launched by a background runner may lack Explorer's foreground
+		// rights. Probe our own rights without granting any to the parent.
+		ok, _, _ := windows.NewLazySystemDLL("user32.dll").NewProc("AllowSetForegroundWindow").Call(uintptr(os.Getpid()))
+		if ok != 0 {
+			fmt.Println("foreground launch")
+		}
+		allowWindowActivation(opts.Windows.WindowClassName)
+		opts.StartHidden = true
+		opts.OnDomReady = wr.Quit
+		if err := wails.Run(opts); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatal("started another desktop instead of activating the original")
+	}
+	d.cfg.Folder = t.TempDir()
+	id := fmt.Sprintf("%s.Test.%d", instanceID, os.Getpid())
+	opts.SingleInstanceLock.UniqueId = id
+	opts.Windows.WindowClassName = id + ".Main"
 	if err := os.WriteFile(filepath.Join(d.cfg.Folder, "tray.txt"), []byte("online"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -57,8 +82,6 @@ func TestTrayShare(t *testing.T) {
 	if res.StatusCode != 204 {
 		t.Fatal(res.Status)
 	}
-	opts := appOptions(d)
-	opts.SingleInstanceLock = nil
 	opts.StartHidden = true
 	beforeClose := opts.OnBeforeClose
 	hidden := make(chan struct{}, 1)
@@ -104,10 +127,60 @@ func TestTrayShare(t *testing.T) {
 			}
 			select {
 			case body := <-receipt:
-				verified <- body == "已收到 2 个文件"
+				if body != "已收到 2 个文件" {
+					t.Errorf("unexpected notification: %q", body)
+					return
+				}
 			case <-time.After(5 * time.Second):
 				t.Error("no receipt while in the system tray")
+				return
 			}
+			class, err := windows.UTF16PtrFromString(opts.Windows.WindowClassName)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			h, _, _ := windows.NewLazySystemDLL("user32.dll").NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(class)), 0)
+			hwnd := windows.HWND(h)
+			if hwnd == 0 || windows.IsWindowVisible(hwnd) {
+				t.Error("expected the hidden main window")
+				return
+			}
+			for _, state := range []string{"hidden", "minimised"} {
+				if state == "minimised" {
+					wr.WindowMinimise(ctx)
+					if !waitForWindow(func() bool { return wr.WindowIsMinimised(ctx) }) {
+						t.Error("window not minimised")
+						return
+					}
+				}
+				childCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				child := exec.CommandContext(childCtx, os.Args[0], "-test.run=^TestTrayShare$")
+				child.Env = append(os.Environ(), "AIRTOSS_TRAY_SECOND="+id)
+				output, err := child.CombinedOutput()
+				cancel()
+				if err != nil {
+					t.Errorf("second launch (%s): %v: %s", state, err, output)
+					return
+				}
+				foreground := strings.Contains(string(output), "foreground launch")
+				if !waitForWindow(func() bool {
+					return windows.IsWindowVisible(hwnd) && !wr.WindowIsMinimised(ctx) &&
+						(!foreground || windows.GetForegroundWindow() == hwnd)
+				}) {
+					t.Errorf("second launch did not restore the %s window (foreground permission: %t)", state, foreground)
+					return
+				}
+				t.Logf("restored original %s window; foreground permission: %t; foreground: %t", state, foreground, windows.GetForegroundWindow() == hwnd)
+			}
+			check, err := client.Get(server.URL + "/api/file?name=tray.txt")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer check.Body.Close()
+			data, err := io.ReadAll(check.Body)
+			verified <- err == nil && check.StatusCode == http.StatusOK && string(data) == "online"
 		}()
 	}
 	if err := wails.Run(opts); err != nil {
@@ -116,6 +189,17 @@ func TestTrayShare(t *testing.T) {
 	if len(verified) == 0 || !<-verified || !s.closed || d.active != nil {
 		t.Fatal("expected a download and combined receipt after title-bar close, and a stopped share after tray exit")
 	}
+}
+
+func waitForWindow(ready func() bool) bool {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if ready() {
+			return true
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return false
 }
 
 // Exercise the production WebView2 bridge and actual coordinates of the drop

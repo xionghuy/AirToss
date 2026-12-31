@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"runtime"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/energye/systray"
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -13,6 +14,25 @@ import (
 
 //go:embed resources/airtoss.ico
 var trayIcon []byte
+
+// Explorer grants the new process permission to take focus. Pass it to the
+// existing window before Wails notifies that instance and exits this process.
+// WindowShow then restores the window and focuses WebView2 on its UI thread.
+func allowWindowActivation(className string) {
+	class, err := windows.UTF16PtrFromString(className)
+	if err != nil {
+		return
+	}
+	user32 := windows.NewLazySystemDLL("user32.dll")
+	hwnd, _, _ := user32.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(class)), 0)
+	if hwnd == 0 {
+		return
+	}
+	var pid uint32
+	if _, err := windows.GetWindowThreadProcessId(windows.HWND(hwnd), &pid); err == nil && pid != 0 {
+		user32.NewProc("AllowSetForegroundWindow").Call(uintptr(pid))
+	}
+}
 
 type systemTray struct {
 	ready atomic.Bool
