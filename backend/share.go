@@ -61,7 +61,6 @@ type share struct {
 	received        func(string)
 	fileUpdate      func()
 	uploaded        func(string)
-	pageVisit       func(addr, ip string)
 	archives        map[string]archiveRequest
 	uploads         map[uploadKey]*uploadResult
 }
@@ -343,10 +342,6 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 			return
 		}
 		if !strings.HasPrefix(r.URL.Path, "/api/") {
-			if r.Method == "GET" && r.URL.Path == "/" && s.pageVisit != nil {
-				ip, _, _ := net.SplitHostPort(r.RemoteAddr)
-				s.pageVisit(addr, ip)
-			}
 			if r.Method == "GET" && r.URL.Path == "/" && len(index) != 0 {
 				s.mu.Lock()
 				dark := s.dark

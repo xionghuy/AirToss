@@ -215,14 +215,6 @@ header {
   border-color: #c4d5ea;
   height: 14px;
 }
-.checkNetwork {
-  flex: none;
-  color: var(--blue);
-  font-weight: 500;
-}
-.checkNetwork:hover {
-  text-decoration: underline;
-}
 .status {
   font-size: 14px;
   color: #172844;

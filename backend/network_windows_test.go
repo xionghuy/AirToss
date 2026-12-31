@@ -17,22 +17,20 @@ func TestLANVisitFromRoutedNetwork(t *testing.T) {
 	const addr = "192.168.1.10:53721"
 	s := newShare(Config{PINMode: pinRandom}, "PC", func() {}, func(string) {})
 	defer s.close()
-	var visit string
-	s.pageVisit = func(address, ip string) { visit = address + " " + ip }
 	handler := s.handler(assets, addr)
 	for _, ip := range []string{"192.168.2.21", "10.0.1.22"} {
 		req := httptest.NewRequest("GET", "http://"+addr+"/", nil)
 		req.RemoteAddr = ip + ":51123"
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
-		if w.Code != 200 || visit != addr+" "+ip {
-			t.Fatalf("homepage request from another subnet was not seen: %s, %d", visit, w.Code)
+		if w.Code != 200 {
+			t.Fatalf("homepage request from %s returned %d", ip, w.Code)
 		}
 		req.URL.Path = "/api/files"
 		w = httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
 		if w.Code != 401 {
-			t.Fatalf("the connection check must not sign in a device: %d", w.Code)
+			t.Fatalf("unauthenticated request from %s returned %d", ip, w.Code)
 		}
 	}
 }

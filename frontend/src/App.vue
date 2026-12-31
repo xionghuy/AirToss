@@ -98,22 +98,6 @@ const endpoint = computed(() => addresses.value.find(a => a.url === selectedURL.
 const addressOptions = computed(() => addresses.value.map(({ url }) => ({
   id: url, name: url.slice(7, -1), icon: Network,
 })))
-const checking = ref(false)
-const checkResult = ref('')
-let checkTimer: number
-function stopCheck(result = '') {
-  clearTimeout(checkTimer)
-  checking.value = false
-  checkResult.value = result
-}
-function checkConnection() {
-  if (checking.value || checkResult.value) return stopCheck()
-  checking.value = true
-  checkTimer = window.setTimeout(() => {
-    stopCheck('未收到访问，请检查 Wi-Fi 隔离和路由')
-  }, 30000)
-}
-watch(() => endpoint.value?.url, () => stopCheck())
 const ios =
   !desktop &&
   (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
@@ -412,7 +396,6 @@ function endChatInput() {
 }
 onUnmounted(() => {
   window.removeEventListener('paste', paste)
-  clearTimeout(checkTimer)
   clearTimeout(stateTimer)
   clearTimeout(retry)
   clearTimeout(timer)
@@ -671,9 +654,6 @@ onMounted(async () => {
     runtime.EventsOn('files', refreshFiles)
     runtime.EventsOn('received', tell)
     runtime.EventsOn('trayError', tell)
-    runtime.EventsOn('pageVisit', (url: string, ip: string) => {
-      if (checking.value && endpoint.value?.url === url) stopCheck(`已收到 ${ip} 的网页请求`)
-    })
     runtime.EventsOn('expired', () => {
       queueState()
       tell('临时共享已到期，连接已关闭')
@@ -756,11 +736,8 @@ onMounted(async () => {
             <b class="status" :class="{ on: !!endpoint }">{{
               running ? endpoint ? '共享已开启' : '等待网络' : '尚未开启共享'
             }}</b><i />
-            <span v-if="checking || checkResult" class="clip" role="status" :title="checkResult">
-              {{ checking ? '请用手机重新扫码或刷新网页…' : checkResult }}
-            </span>
             <ChoicePicker
-              v-else-if="addresses.length > 1"
+              v-if="addresses.length > 1"
               class="networkPicker"
               label="切换访问地址"
               menu-id="network-addresses"
@@ -771,9 +748,6 @@ onMounted(async () => {
             />
             <span v-else class="clip" :title="state.networkIssue">{{ state.networkIssue ||
               (running ? '扫码或输入地址连接' : '开启后，局域网设备可访问共享目录') }}</span>
-            <button v-if="endpoint" class="checkNetwork" @click="checkConnection">
-              {{ checking ? '取消检测' : checkResult ? '完成' : '连接检测' }}
-            </button>
           </div>
           <button v-if="endpoint" class="address" title="复制访问地址" @click="copy(endpoint.url)">
             {{ endpoint.url.slice(7, -1) }}<Copy />

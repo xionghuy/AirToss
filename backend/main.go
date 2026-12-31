@@ -224,9 +224,6 @@ func (d *Desktop) Start() error {
 	})
 	s.fileUpdate = d.queueFiles
 	s.uploaded = d.receivedFile
-	s.pageVisit = func(addr, ip string) {
-		wr.EventsEmit(d.ctx, "pageVisit", "http://"+addr+"/", ip)
-	}
 	s.updateAddresses(addrs)
 	if active, issue := s.networkState(); len(active) == 0 {
 		s.close()
