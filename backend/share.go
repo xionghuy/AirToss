@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,21 @@ type Device struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
+type OnlineDevice struct {
+	Device
+	IP string `json:"ip"`
+}
+type session struct {
+	Device
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func newSession(d Device) *session {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &session{d, ctx, cancel}
+}
+
 type Message struct {
 	RequestID string `json:"-"`
 	From      string `json:"from"`
@@ -30,12 +46,12 @@ type Message struct {
 	Time      int64  `json:"time"`
 }
 type Snapshot struct {
-	Host     string    `json:"host"`
-	Dark     bool      `json:"dark"`
-	ReadOnly bool      `json:"readOnly"`
-	Me       string    `json:"me"`
-	Devices  []Device  `json:"devices"`
-	Messages []Message `json:"messages"`
+	Host     string         `json:"host"`
+	Dark     bool           `json:"dark"`
+	ReadOnly bool           `json:"readOnly"`
+	Me       string         `json:"me"`
+	Devices  []OnlineDevice `json:"devices"`
+	Messages []Message      `json:"messages"`
 }
 type peer struct {
 	Device
@@ -53,7 +69,8 @@ type share struct {
 	networkIssue    string
 	done            chan struct{}
 	clients         map[*websocket.Conn]peer
-	sessions        map[string]Device
+	sessions        map[string]*session
+	log             *transferLog
 	failed          map[string]attempts
 	history         []Message
 	closed          bool
@@ -69,7 +86,7 @@ type share struct {
 
 func newShare(cfg Config, host string, notify func(), received func(string)) *share {
 	s := &share{base: cfg.Folder, host: host, dark: cfg.Dark, notify: notify, received: received, done: make(chan struct{}),
-		clients: make(map[*websocket.Conn]peer), sessions: make(map[string]Device), failed: make(map[string]attempts),
+		clients: make(map[*websocket.Conn]peer), sessions: make(map[string]*session), failed: make(map[string]attempts),
 		archives: make(map[string]archiveRequest), uploads: make(map[uploadKey]*uploadResult)}
 	s.setReadOnly(cfg.ReadOnly)
 	switch cfg.PINMode {
@@ -92,6 +109,9 @@ func (s *share) close() {
 		return
 	}
 	s.closed = true
+	for _, session := range s.sessions {
+		session.cancel()
+	}
 	s.setReadOnly(true)
 	close(s.done)
 	endpoints := s.endpoints
@@ -108,12 +128,13 @@ func (s *share) close() {
 func (s *share) snapshot(id string) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := Snapshot{Host: s.host, Dark: s.dark, ReadOnly: s.writes == nil, Me: id, Devices: []Device{}, Messages: []Message{}}
+	out := Snapshot{Host: s.host, Dark: s.dark, ReadOnly: s.writes == nil, Me: id, Devices: []OnlineDevice{}, Messages: []Message{}}
 	if id == "host" {
 		seen := map[string]bool{}
-		for _, p := range s.clients {
+		for c, p := range s.clients {
 			if !seen[p.ID] {
-				out.Devices = append(out.Devices, p.Device)
+				ip, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+				out.Devices = append(out.Devices, OnlineDevice{p.Device, ip})
 				seen[p.ID] = true
 			}
 		}
@@ -125,6 +146,40 @@ func (s *share) snapshot(id string) Snapshot {
 		}
 	}
 	return out
+}
+
+func (d *Desktop) Disconnect(id string) error {
+	d.mu.Lock()
+	s := d.active
+	d.mu.Unlock()
+	if s == nil {
+		return errors.New("共享已停止")
+	}
+	s.mu.Lock()
+	var sockets []*websocket.Conn
+	for c, p := range s.clients {
+		if p.ID == id {
+			sockets = append(sockets, c)
+			delete(s.clients, c)
+		}
+	}
+	if len(sockets) == 0 {
+		s.mu.Unlock()
+		return errors.New("设备已离线")
+	}
+	for _, session := range s.sessions {
+		if session.ID == id {
+			session.cancel()
+		}
+	}
+	s.mu.Unlock()
+	deadline := time.Now().Add(time.Second)
+	for _, c := range sockets {
+		_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4001, "disconnected"), deadline)
+		c.Close()
+	}
+	s.notify()
+	return nil
 }
 
 func (s *share) broadcast(kind, target string) {
@@ -203,18 +258,18 @@ func (s *share) send(from Device, to, text, id string) error {
 	return nil
 }
 
-func (s *share) live(w http.ResponseWriter, r *http.Request, d Device) {
+func (s *share) live(w http.ResponseWriter, r *http.Request, session *session) {
 	c, err := (&websocket.Upgrader{HandshakeTimeout: 5 * time.Second}).Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer c.Close()
-	p := peer{d, make(chan struct{}, 1), make(chan struct{}, 1)}
+	p := peer{session.Device, make(chan struct{}, 1), make(chan struct{}, 1)}
 	p.state <- struct{}{}
 	s.mu.Lock()
 	// An address may have been removed while the upgrade was in progress.
 	ep := s.endpoints[r.Host]
-	if s.closed || (s.endpoints != nil && (ep == nil || ep.server != r.Context().Value(http.ServerContextKey))) {
+	if s.closed || session.ctx.Err() != nil || (s.endpoints != nil && (ep == nil || ep.server != r.Context().Value(http.ServerContextKey))) {
 		s.mu.Unlock()
 		return
 	}
@@ -299,6 +354,11 @@ func (s *share) login(w http.ResponseWriter, r *http.Request) {
 		}
 		delete(s.failed, ip)
 	}
+	if cookie, err := r.Cookie("airtoss"); err == nil {
+		if prev := s.sessions[cookie.Value]; prev != nil && prev.ctx.Err() != nil {
+			delete(s.sessions, cookie.Value)
+		}
+	}
 	if len(s.sessions) >= 2048 {
 		http.Error(w, "连接数量已达上限，请重新开启共享", 503)
 		return
@@ -306,14 +366,16 @@ func (s *share) login(w http.ResponseWriter, r *http.Request) {
 	name := deviceName(r.UserAgent())
 	used := map[string]bool{}
 	for _, d := range s.sessions {
-		used[d.Name] = true
+		if d.ctx.Err() == nil {
+			used[d.Name] = true
+		}
 	}
 	base := name
 	for i := 2; used[name]; i++ {
 		name = fmt.Sprintf("%s %d", base, i)
 	}
 	token := rand.Text()
-	s.sessions[token] = Device{rand.Text(), name}
+	s.sessions[token] = newSession(Device{rand.Text(), name})
 	http.SetCookie(w, &http.Cookie{Name: "airtoss", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	w.WriteHeader(204)
 }
@@ -364,21 +426,46 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 			return
 		}
 		cookie, _ := r.Cookie("airtoss")
-		var d Device
+		var visitor *session
 		if cookie != nil {
 			s.mu.Lock()
-			d = s.sessions[cookie.Value]
+			visitor = s.sessions[cookie.Value]
 			s.mu.Unlock()
 		}
-		if d.ID == "" {
+		if visitor == nil {
 			http.Error(w, "请重新连接", 401)
 			return
+		}
+		// A revoked cookie is distinct from a new visit: even without a PIN,
+		// background retries must wait for the user to explicitly reconnect.
+		if visitor.ctx.Err() != nil {
+			http.Error(w, "电脑已断开此设备", http.StatusGone)
+			return
+		}
+		d := visitor.Device
+		if r.URL.Path != "/api/live" {
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			r = r.WithContext(ctx)
+			stopped := make(chan struct{})
+			stop := context.AfterFunc(visitor.ctx, func() {
+				cancel()
+				controller := http.NewResponseController(w)
+				_ = controller.SetReadDeadline(time.Now())
+				_ = controller.SetWriteDeadline(time.Now())
+				close(stopped)
+			})
+			defer func() {
+				if !stop() {
+					<-stopped
+				}
+			}()
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/state":
 			reply(w, s.snapshot(d.ID))
 		case "GET /api/live":
-			s.live(w, r, d)
+			s.live(w, r, visitor)
 		case "POST /api/message":
 			var body struct {
 				Text string `json:"text"`
@@ -386,6 +473,9 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 			}
 			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 400000)).Decode(&body) != nil {
 				http.Error(w, "消息过长或无效", 400)
+				return
+			}
+			if r.Context().Err() != nil {
 				return
 			}
 			if err := s.send(d, "host", body.Text, body.ID); err != nil {
@@ -401,11 +491,16 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 			}
 			reply(w, items)
 		case "GET /api/file", "HEAD /api/file":
-			serveFile(s.base, w, r)
+			q := r.URL.Query()
+			if q.Get("preview") == "1" || q.Get("thumb") == "1" || !validName(q.Get("name")) {
+				serveFile(s.base, w, r)
+				return
+			}
+			s.log.download(w, r, "下载", d.Name, q.Get("name"), func(out http.ResponseWriter) { serveFile(s.base, out, r) })
 		case "POST /api/archive":
 			s.prepareArchive(w, r, d.ID)
 		case "GET /api/archive":
-			s.downloadArchive(w, r, d.ID)
+			s.downloadArchive(w, r, d)
 		case "POST /api/folder", "POST /api/upload":
 			s.mu.Lock()
 			access := s.writes
@@ -415,7 +510,7 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 				return
 			}
 			if r.URL.Path == "/api/upload" {
-				s.upload(w, r, d.ID, access)
+				s.upload(w, r, d, access)
 				return
 			}
 			if err := access.createFolder(s.base, r.URL.Query().Get("dir")); err != nil {

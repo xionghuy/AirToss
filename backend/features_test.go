@@ -22,8 +22,9 @@ import (
 func TestFolderUploadRetryAndArchive(t *testing.T) {
 	base := t.TempDir()
 	s := newShare(Config{Folder: base, PINMode: pinNone}, "PC", func() {}, func(string) {})
-	s.sessions["one"] = Device{"one", "phone"}
-	s.sessions["two"] = Device{"two", "PC"}
+	s.sessions["one"] = newSession(Device{"one", "phone"})
+	s.sessions["two"] = newSession(Device{"two", "PC"})
+	s.log = openTransferLog(t.TempDir(), nil)
 	var receipts []string
 	s.uploaded = func(name string) { receipts = append(receipts, name) }
 	handler := s.handler(assets, "test")
@@ -51,6 +52,11 @@ func TestFolderUploadRetryAndArchive(t *testing.T) {
 	files, err := listing(base, "photos/day1")
 	if err != nil || len(files) != 2 || len(receipts) != 2 {
 		t.Fatalf("unexpected files or duplicate receipt: %v %v %v", files, receipts, err)
+	}
+	call("one", "GET", "file?dir=photos/day1&name=B.txt&preview=1", "", "", 200)
+	call("one", "HEAD", "file?dir=photos/day1&name=B.txt", "", "", 200)
+	if len(s.log.items) != 2 || s.log.items[1].Name != "春.txt" || s.log.items[1].Peer != "phone" {
+		t.Fatalf("retry, preview or HEAD changed transfer history: %+v", s.log.items)
 	}
 	call("one", "POST", "folder?dir=photos/../other", "", "", 400)
 	call("one", "POST", "archive", "", `{"names":["photos"]}`, 400)
@@ -94,6 +100,10 @@ func TestFolderUploadRetryAndArchive(t *testing.T) {
 	data = call("one", "GET", url, "", "", 200)
 	call("one", "GET", url, "", "", 404)
 	z, err = zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if len(s.log.items) != 4 || s.log.items[0].Name != "photos.zip" || s.log.items[1].Name != "AirToss.zip" ||
+		s.log.items[0].Bytes != int64(len(data)) || s.log.items[0].Result != "已发送" {
+		t.Fatalf("incorrect archive history: %+v", s.log.items)
+	}
 	if err != nil || len(z.File) != 5 {
 		t.Fatalf("folder ZIP should contain only 3 directories and 2 files: %v", err)
 	}

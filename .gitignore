@@ -11,6 +11,10 @@
 /design/
 /.test/
 /.openidea/
+.airtoss-settings.json
+.airtoss-history.json
+.airtoss-*.tmp
+/共享文件/
 *.log
 .env
 .env.*

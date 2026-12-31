@@ -49,6 +49,9 @@ type LocalState struct {
 	NetworkIssue string        `json:"networkIssue"`
 	Code         string        `json:"code"`
 	Expires      int64         `json:"expires"`
+	Portable     bool          `json:"portable"`
+	Storage      string        `json:"storage"`
+	Quick        *QuickLink    `json:"quick,omitempty"`
 }
 type Desktop struct {
 	ctx           context.Context
@@ -56,6 +59,10 @@ type Desktop struct {
 	host          string
 	cfg           Config
 	cfgFile       string
+	portable      bool
+	exe           string
+	log           *transferLog
+	quick         *quickShare
 	active        *share
 	expiry        *time.Timer
 	expires       int64
@@ -70,18 +77,47 @@ func newDesktop() *Desktop {
 	home, _ := os.UserHomeDir()
 	appdata, _ := os.UserConfigDir()
 	host, _ := os.Hostname()
-	dir := filepath.Join(home, "Documents", appName)
-	d := &Desktop{host: host, cfg: Config{Folder: dir, PINMode: pinNone}, cfgFile: filepath.Join(appdata, appName, "settings.json")}
+	exe, _ := os.Executable()
+	d := &Desktop{host: host, exe: exe, cfg: Config{PINMode: pinNone}}
 	if key, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.QUERY_VALUE); err == nil {
 		light, _, err := key.GetIntegerValue("AppsUseLightTheme")
 		key.Close()
 		d.cfg.Dark = err == nil && light == 0
 	}
-	d.loadUserSettings(home, appdata)
-	if d.cfg.Folder == dir {
-		os.MkdirAll(dir, 0700)
-	}
+	d.initStorage(home, appdata, filepath.Dir(exe))
+	d.log = openTransferLog(filepath.Dir(d.cfgFile), func() { wr.EventsEmit(d.ctx, "history") })
 	return d
+}
+
+func (d *Desktop) initStorage(home, appdata, dir string) {
+	old := filepath.Join(home, "Documents", appName)
+	d.cfg.Folder = old
+	d.cfgFile = filepath.Join(appdata, appName, "settings.json")
+	local := filepath.Join(dir, ".airtoss-settings.json")
+	folder := filepath.Join(dir, "共享文件")
+	if _, err := os.Stat(local); filepath.IsAbs(dir) && err == nil {
+		d.portable, d.cfgFile, d.cfg.Folder = true, local, folder
+		d.loadConfig()
+		if d.cfg.Folder == folder {
+			_ = os.MkdirAll(folder, 0700)
+		}
+		return
+	}
+	// Import preferences once. Never move files or overwrite the old settings.
+	d.loadUserSettings(home, appdata)
+	if filepath.IsAbs(dir) {
+		portable := &Desktop{cfg: d.cfg, cfgFile: local, portable: true}
+		if strings.EqualFold(portable.cfg.Folder, old) {
+			portable.cfg.Folder = folder
+		}
+		if (portable.cfg.Folder != folder || os.MkdirAll(folder, 0700) == nil) && portable.saveConfig(portable.cfg) == nil {
+			d.portable, d.cfgFile, d.cfg = true, local, portable.cfg
+			return
+		}
+	}
+	if d.cfg.Folder == old {
+		_ = os.MkdirAll(old, 0700)
+	}
 }
 
 func (d *Desktop) loadUserSettings(home, appdata string) {
@@ -95,10 +131,7 @@ func (d *Desktop) loadUserSettings(home, appdata string) {
 		legacy.cfg.Folder = old
 	}
 	legacy.loadConfig()
-	if legacy.cfg != d.cfg {
-		d.cfg = legacy.cfg
-		_ = d.saveConfig(d.cfg)
-	}
+	d.cfg = legacy.cfg
 }
 
 func isDirectory(path string) bool {
@@ -113,7 +146,13 @@ func (d *Desktop) loadConfig() {
 			LegacyPIN bool `json:"pin"`
 		}
 		cfg.Dark = d.cfg.Dark
-		if json.Unmarshal(b, &cfg) == nil && filepath.IsAbs(cfg.Folder) && filepath.Dir(cfg.Folder) != cfg.Folder {
+		if json.Unmarshal(b, &cfg) != nil {
+			return
+		}
+		if d.portable && filepath.IsLocal(cfg.Folder) && filepath.Clean(cfg.Folder) != "." {
+			cfg.Folder = filepath.Join(filepath.Dir(d.cfgFile), cfg.Folder)
+		}
+		if filepath.IsAbs(cfg.Folder) && filepath.Dir(cfg.Folder) != cfg.Folder {
 			switch cfg.PINMode {
 			case pinNone, pinFixed, pinRandom:
 			case "":
@@ -134,7 +173,10 @@ func (d *Desktop) loadConfig() {
 func (d *Desktop) State() LocalState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	out := LocalState{Config: d.cfg, Snapshot: Snapshot{Host: d.host, Dark: d.cfg.Dark, ReadOnly: d.cfg.ReadOnly, Me: "host", Messages: []Message{}, Devices: []Device{}}}
+	out := LocalState{Config: d.cfg, Portable: d.portable, Storage: filepath.Dir(d.cfgFile), Snapshot: Snapshot{Host: d.host, Dark: d.cfg.Dark, ReadOnly: d.cfg.ReadOnly, Me: "host", Messages: []Message{}, Devices: []OnlineDevice{}}}
+	if d.quick != nil {
+		out.Quick = &d.quick.link
+	}
 	if s := d.active; s != nil {
 		out.Snapshot = s.snapshot("host")
 		out.Running = true
@@ -176,8 +218,13 @@ func (d *Desktop) Configure(cfg Config) error {
 }
 
 func (d *Desktop) saveConfig(cfg Config) error {
-	b, _ := json.MarshalIndent(cfg, "", "  ")
-	if os.MkdirAll(filepath.Dir(d.cfgFile), 0700) != nil || os.WriteFile(d.cfgFile, b, 0600) != nil {
+	stored := cfg
+	if d.portable {
+		if rel, err := filepath.Rel(filepath.Dir(d.cfgFile), cfg.Folder); err == nil && filepath.IsLocal(rel) && rel != "." {
+			stored.Folder = rel
+		}
+	}
+	if writeJSON(d.cfgFile, stored) != nil {
 		return errors.New("无法保存设置")
 	}
 	d.cfg = cfg
@@ -225,7 +272,9 @@ func (d *Desktop) SetReadOnly(readOnly bool) error {
 	return nil
 }
 
-func (d *Desktop) Start() error {
+func (d *Desktop) Start() error { return d.start(false) }
+
+func (d *Desktop) start(waitForNetwork bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.active != nil {
@@ -233,7 +282,7 @@ func (d *Desktop) Start() error {
 	}
 	cfg := d.cfg
 	addrs, err := lanAddresses()
-	if err != nil || len(addrs) == 0 {
+	if !waitForNetwork && (err != nil || len(addrs) == 0) {
 		return errors.New("未找到局域网地址，请连接 Wi-Fi 或插入网线后重试")
 	}
 	if root, err := os.OpenRoot(cfg.Folder); err != nil {
@@ -246,8 +295,9 @@ func (d *Desktop) Start() error {
 	})
 	s.fileUpdate = d.queueFiles
 	s.uploaded = d.receivedFile
+	s.log = d.log
 	s.updateAddresses(addrs)
-	if active, issue := s.networkState(); len(active) == 0 {
+	if active, issue := s.networkState(); len(active) == 0 && !waitForNetwork {
 		s.close()
 		return errors.New(issue)
 	}
@@ -300,7 +350,7 @@ func (d *Desktop) Open(rel, name string) error {
 	return exec.Command("explorer.exe", "/select,", filepath.Join(dir, name)).Start()
 }
 
-func (d *Desktop) Import(rel, source string) (string, error) {
+func (d *Desktop) Import(rel, source string) (stored string, err error) {
 	base := d.folder()
 	if !filepath.IsAbs(source) {
 		return "", errors.New("请选择本机文件")
@@ -320,6 +370,10 @@ func (d *Desktop) Import(rel, source string) (string, error) {
 		d.queueFiles()
 		return name, nil
 	}
+	if strings.EqualFold(filepath.Clean(source), filepath.Join(base, filepath.FromSlash(rel), name)) {
+		return name, nil
+	}
+	defer func() { d.log.saved("导入", "本机", name, stored, info.Size(), err) }()
 	f, err := os.Open(source)
 	if err != nil {
 		return "", errors.New("无法打开文件")
@@ -329,15 +383,12 @@ func (d *Desktop) Import(rel, source string) (string, error) {
 	if err != nil || !st.Mode().IsRegular() {
 		return "", errors.New("不支持此文件类型")
 	}
-	if strings.EqualFold(filepath.Clean(source), filepath.Join(base, filepath.FromSlash(rel), name)) {
-		return name, nil
-	}
 	if rel != "" {
 		if err := createFolder(base, rel); err != nil {
 			return "", err
 		}
 	}
-	stored, err := save(d.ctx, base, rel, name, f, st.Size(), localTimes(st), saveOptions{report: func(done int64) {
+	stored, err = save(d.ctx, base, rel, name, f, st.Size(), localTimes(st), saveOptions{report: func(done int64) {
 		wr.EventsEmit(d.ctx, "progress", done, st.Size(), source)
 	}})
 	if err == nil {
@@ -348,8 +399,10 @@ func (d *Desktop) Import(rel, source string) (string, error) {
 func appOptions(d *Desktop) *options.App {
 	const minWidth, minHeight = 820, 590
 	var tray systemTray
+	launch := d.launchOptions()
 	return &options.App{
-		Title: appName, Frameless: true,
+		StartHidden: launch.Tray,
+		Title:       appName, Frameless: true,
 		Width: minWidth, Height: minHeight,
 		MinWidth: minWidth, MinHeight: minHeight,
 		BackgroundColour: options.NewRGB(255, 255, 255),
@@ -360,10 +413,21 @@ func appOptions(d *Desktop) *options.App {
 			d.watchFolder()
 			d.mu.Unlock()
 			go tray.run(ctx, d)
+			if launch.Share {
+				if err := d.start(true); err != nil {
+					wr.WindowShow(ctx)
+				}
+			}
+		},
+		OnDomReady: func(ctx context.Context) {
+			if launch.Tray && !tray.ready.Load() {
+				wr.WindowShow(ctx)
+			}
 		},
 		OnBeforeClose: tray.hideOnClose,
 		OnShutdown: func(ctx context.Context) {
 			tray.stop()
+			d.StopQuickShare()
 			d.Stop()
 			d.stopEvents()
 		},

@@ -48,7 +48,7 @@ func TestLANAddressChanges(t *testing.T) {
 	a, b := freeAddress("127.0.0.1"), freeAddress("127.0.0.2")
 	cfg := Config{Folder: t.TempDir(), PINMode: pinRandom}
 	s := newShare(cfg, "PC", func() {}, func(string) {})
-	s.sessions["test"] = Device{"phone", "Android"}
+	s.sessions["test"] = newSession(Device{"phone", "Android"})
 	d := Desktop{active: s, cfg: cfg, expires: time.Now().Add(time.Hour).UnixMilli()}
 	defer d.Stop()
 	if !s.updateAddresses([]string{a, b}) || s.updateAddresses([]string{a, b, a}) {

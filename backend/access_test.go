@@ -24,7 +24,7 @@ func TestReadOnlySwitch(t *testing.T) {
 		t.Fatal("read-only mode did not persist before start")
 	}
 	s := newShare(reopened.cfg, "PC", func() {}, func(string) {})
-	s.sessions["one"] = Device{"one", "phone"}
+	s.sessions["one"] = newSession(Device{"one", "phone"})
 	reopened.active = s
 	reopened.resetExpiry()
 	defer reopened.Stop()
@@ -83,7 +83,7 @@ func TestReadOnlySwitch(t *testing.T) {
 func TestReadOnlyInterruptsUpload(t *testing.T) {
 	cfg := Config{Folder: t.TempDir(), PINMode: pinNone}
 	s := newShare(cfg, "PC", func() {}, func(string) {})
-	s.sessions["phone"] = Device{"phone", "phone"}
+	s.sessions["phone"] = newSession(Device{"phone", "phone"})
 	d := Desktop{cfg: cfg, active: s, cfgFile: filepath.Join(t.TempDir(), "settings.json")}
 	defer d.Stop()
 	server := httptest.NewUnstartedServer(nil)

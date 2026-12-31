@@ -92,12 +92,8 @@ func (s *share) listen(addr string) (*endpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	url := "http://" + addr + "/"
-	code, _ := qrcode.New(url, qrcode.Medium)
-	code.DisableBorder = true
-	png, _ := code.PNG(-10)
 	ep := &endpoint{
-		point: AccessPoint{URL: url, QR: "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)},
+		point: accessPoint("http://" + addr + "/"),
 		server: &http.Server{Handler: s.handler(assets, addr), ReadHeaderTimeout: 8 * time.Second,
 			IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32768},
 	}
@@ -106,6 +102,13 @@ func (s *share) listen(addr string) (*endpoint, error) {
 		ep.ended.Store(true)
 	}()
 	return ep, nil
+}
+
+func accessPoint(url string) AccessPoint {
+	code, _ := qrcode.New(url, qrcode.Medium)
+	code.DisableBorder = true
+	png, _ := code.PNG(-10)
+	return AccessPoint{URL: url, QR: "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)}
 }
 
 // Keep unaffected transfers and the share's PIN, sessions and expiry intact.

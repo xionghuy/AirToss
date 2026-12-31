@@ -92,18 +92,28 @@ func (s *share) prepareArchive(w http.ResponseWriter, r *http.Request, owner str
 	reply(w, token)
 }
 
-func (s *share) downloadArchive(w http.ResponseWriter, r *http.Request, owner string) {
+func (s *share) downloadArchive(w http.ResponseWriter, r *http.Request, owner Device) {
 	token := r.URL.Query().Get("id")
 	s.mu.Lock()
 	a := s.archives[token]
-	if a.owner == owner {
+	if a.owner == owner.ID {
 		delete(s.archives, token)
 	}
 	s.mu.Unlock()
-	if a.owner != owner {
+	if a.owner != owner.ID {
 		http.NotFound(w, r)
 		return
 	}
+	filename := "AirToss.zip"
+	if a.Folder != "" {
+		filename = a.Folder + ".zip"
+	}
+	s.log.download(w, r, "下载", owner.Name, filename, func(out http.ResponseWriter) {
+		s.writeArchive(out, r, a, filename)
+	})
+}
+
+func (s *share) writeArchive(w http.ResponseWriter, r *http.Request, a archiveRequest, filename string) {
 	root, err := a.check(s.base)
 	if err != nil {
 		http.Error(w, err.Error(), 404)
@@ -111,10 +121,6 @@ func (s *share) downloadArchive(w http.ResponseWriter, r *http.Request, owner st
 	}
 	defer root.Close()
 	w.Header().Set("Content-Type", "application/zip")
-	filename := "AirToss.zip"
-	if a.Folder != "" {
-		filename = a.Folder + ".zip"
-	}
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 	z := zip.NewWriter(w)
 	if a.Folder != "" {

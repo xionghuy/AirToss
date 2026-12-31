@@ -3,10 +3,13 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ChoicePicker from './ChoicePicker.vue'
 import PhotoViewer from './PhotoViewer.vue'
 import ShareTimer from './ShareTimer.vue'
+import DesktopTools from './DesktopTools.vue'
 import { version } from '../package.json'
 import { clipboardImages, useTransfers } from './transfers'
 import {
   ChevronRight,
+  ChevronDown,
+  Unplug,
   Moon,
   Sun,
   Tablet,
@@ -84,6 +87,7 @@ watch(
   { immediate: true },
 )
 const online = ref(false),
+  disconnected = ref(false),
   waiting = ref(true),
   locked = ref(false),
   shell = ref<HTMLElement>(),
@@ -91,6 +95,23 @@ const online = ref(false),
   pin = ref(''),
   loginError = ref('')
 const running = computed(() => !!state.value.running)
+const tools = ref<InstanceType<typeof DesktopTools>>()
+const devicesOpen = ref(false)
+const disconnecting = ref('')
+watch(running, on => { if (!on) devicesOpen.value = false })
+async function disconnect(id: string) {
+  if (!desktop || disconnecting.value) return
+  disconnecting.value = id
+  try {
+    await desktop.Disconnect(id)
+    await sync()
+    if (!state.value.devices.length) devicesOpen.value = false
+  } catch (e) {
+    tell(e)
+  } finally {
+    disconnecting.value = ''
+  }
+}
 const guestReadOnly = computed(() => !desktop && state.value.readOnly)
 const canAdd = computed(() => !!desktop || (online.value && !guestReadOnly.value))
 const selectedURL = ref('')
@@ -304,7 +325,26 @@ function reload() {
   refreshFiles()
   void sync().catch(tell)
 }
-function suspend() {
+function hostDisconnected() {
+  clearTimeout(retry)
+  clearTimeout(stateTimer)
+  ++refreshId
+  ++request
+  if (socket) {
+    socket.onclose = null
+    socket.close()
+    socket = undefined
+  }
+  online.value = waiting.value = locked.value = loading.value = filesPending = false
+  disconnected.value = true
+  preview.value = fallback.value = dir.value = text.value = pin.value = ''
+  photo.value = undefined
+  state.value.messages = []
+  files.value = []
+  cancelBatch()
+}
+function suspend(event?: CloseEvent) {
+  if (event?.code === 4001 || disconnected.value) return hostDisconnected()
   online.value = false
   waiting.value = false
   clearTimeout(retry)
@@ -412,8 +452,8 @@ onUnmounted(() => {
   window.visualViewport?.removeEventListener('resize', checkChatKeyboard)
 })
 let connecting = false
-async function connect(code = '') {
-  if (connecting || desktop) return
+async function connect(code = '', manual = false) {
+  if (connecting || desktop || (disconnected.value && !manual)) return
   connecting = true
   clearTimeout(retry)
   if (socket) {
@@ -425,10 +465,11 @@ async function connect(code = '') {
     try {
       await sync()
     } catch (e) {
-      if (!(e instanceof RequestError && e.status === 401)) throw e
+      if (!(e instanceof RequestError && (e.status === 401 || (e.status === 410 && (manual || locked.value))))) throw e
       await api('login', { pin: code })
       await sync()
     }
+    disconnected.value = false
     if (locked.value) {
       pinInput.value?.blur()
       locked.value = false
@@ -444,7 +485,9 @@ async function connect(code = '') {
     socket.onmessage = event => event?.data === 'files' ? refreshFiles() : queueState()
     socket.onclose = suspend
   } catch (e) {
-    if (e instanceof RequestError && [401, 429].includes(e.status)) {
+    if (e instanceof RequestError && e.status === 410) hostDisconnected()
+    else if (e instanceof RequestError && [401, 429].includes(e.status)) {
+      disconnected.value = false
       locked.value = true
       loginError.value = code ? 'PIN 码不正确或请求过于频繁' : ''
     } else suspend()
@@ -582,7 +625,7 @@ function drop(e: DragEvent) {
 }
 function paste(e: ClipboardEvent) {
   if (!e.clipboardData?.files.length || waiting.value || locked.value || busy.value ||
-    pendingFolder.value || preview.value || photo.value || fallback.value || !canAdd.value) return
+    pendingFolder.value || preview.value || photo.value || fallback.value || state.value.quick || !canAdd.value) return
   if (e.clipboardData.types.includes('text/plain') && e.target instanceof HTMLTextAreaElement) return
   const images = clipboardImages(e.clipboardData.files)
   if (!images.length) return
@@ -647,6 +690,7 @@ onMounted(async () => {
   window.addEventListener('paste', paste)
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      devicesOpen.value = false
       pendingFolder.value = ''
       photo.value = undefined
       preview.value = ''
@@ -660,7 +704,7 @@ onMounted(async () => {
       (e) => {
         const pane =
           e.target instanceof Element &&
-          e.target.closest('.fileList, .messages, textarea, [role="listbox"], .dialog')
+          e.target.closest('.fileList, .messages, textarea, [role="listbox"], .dialog, .panelScroll')
         if (
           !pane ||
           Math.abs(e.deltaX) > Math.abs(e.deltaY) ||
@@ -682,7 +726,7 @@ onMounted(async () => {
     })
     runtime.EventsOn('progress', progress)
     runtime.OnFileDrop((_x, _y, paths) => {
-      if (!pendingFolder.value && !preview.value && !busy.value) void transfer(dir.value, paths)
+      if (!pendingFolder.value && !preview.value && !state.value.quick && !busy.value) void transfer(dir.value, paths)
     }, true)
     try {
       await Promise.all([sync(), loadFiles()])
@@ -704,7 +748,7 @@ onMounted(async () => {
     void connect()
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && phoneScheme) syncPhoneScheme()
-      if (!document.hidden && !locked.value) {
+      if (!document.hidden && !locked.value && !disconnected.value) {
         markChatRead()
         if (socket?.readyState === WebSocket.OPEN) {
           if (filesPending) refreshFiles()
@@ -722,6 +766,8 @@ onMounted(async () => {
     <header class="between" @dblclick.self="desktop && runtime.WindowToggleMaximise()">
       <div class="brand"><img src="/logo.svg" alt="" />AirToss<small>v{{ displayVersion }}</small></div>
       <div v-if="desktop" class="row tools">
+        <DesktopTools ref="tools" :state="state" :preferred="endpoint?.url || ''" :disabled="waiting || busy"
+          @sync="sync().catch(tell)" @tell="tell" @copy="copy" />
         <button :title="themeLabel" :aria-label="themeLabel" :disabled="waiting || busy" @click="toggleTheme">
           <Sun v-if="state.dark" /><Moon v-else />
         </button>
@@ -730,10 +776,15 @@ onMounted(async () => {
         <button aria-label="关闭到托盘" title="关闭到托盘" @click="runtime.Quit"><X /></button>
       </div>
       <span v-else class="status" :class="{ on: online }">{{
-        online ? '已连接' : locked ? '等待验证' : '连接中'
+        online ? '已连接' : disconnected ? '已断开' : locked ? '等待验证' : '连接中'
       }}</span>
     </header>
     <div v-if="waiting" class="empty grow"><LoaderCircle class="spin" />正在连接…</div>
+    <div v-else-if="disconnected" class="login">
+      <Unplug />
+      <h2>电脑已断开此设备</h2>
+      <button class="primary" @click="connect('', true)">重新连接</button>
+    </div>
     <form v-else-if="locked" class="login" @submit.prevent="connect(pin)">
       <LockKeyhole />
       <h2>输入连接 PIN 码</h2>
@@ -758,15 +809,35 @@ onMounted(async () => {
             <b class="status" :class="{ on: !!endpoint }">{{
               running ? endpoint ? '共享已开启' : '等待网络' : '尚未开启共享'
             }}</b><i />
-            <span v-if="endpoint" class="row connected" :title="state.devices.map((v) => v.name).join('、')">
-              <Smartphone :size="16" /><span class="clip">{{
+            <div v-if="endpoint" class="connected">
+              <button class="row" title="管理在线设备" :aria-expanded="devicesOpen" :disabled="!state.devices.length"
+                @click="devicesOpen = !devicesOpen">
+                <Smartphone :size="16" /><span class="clip">{{
                 !state.devices.length
                   ? '等待设备连接'
                   : state.devices.length === 1
                     ? state.devices[0].name + ' 已连接'
                     : state.devices.length + ' 台设备在线'
-              }}</span>
-            </span>
+                }}</span><ChevronDown v-if="state.devices.length" :size="14" />
+              </button>
+              <template v-if="devicesOpen">
+                <div class="panelBackdrop" @click="devicesOpen = false"></div>
+                <div class="panel devicePanel">
+                  <div class="between"><b>在线设备 · {{ state.devices.length }}</b>
+                    <button aria-label="关闭设备列表" @click="devicesOpen = false"><X :size="16" /></button>
+                  </div>
+                  <div class="panelScroll">
+                    <div v-for="(device, i) in state.devices" :key="device.id" class="row panelItem">
+                      <component :is="recipients[i+1].icon" />
+                      <span class="grow">{{ device.name }}<small>{{ device.ip }}</small></span>
+                      <button :disabled="!!disconnecting" :aria-label="'断开 ' + device.name"
+                        @click="disconnect(device.id)">断开</button>
+                    </div>
+                    <small v-if="!state.devices.length">暂无在线设备</small>
+                  </div>
+                </div>
+              </template>
+            </div>
             <span v-else class="clip" :title="state.networkIssue">{{
               state.networkIssue || '开启后，局域网设备可访问共享目录'
             }}</span>
@@ -962,6 +1033,10 @@ onMounted(async () => {
                   >{{ f.name
                   }}<small>{{ f.dir ? '文件夹' : size(f.size) }}　·　{{ fileTime(f.time) }}</small></span
                 >
+              </button>
+              <button v-if="desktop && !f.dir" class="quickFile" :title="'快速分享 ' + f.name"
+                :aria-label="'快速分享 ' + f.name" @click="tools?.quickShare(dir, f.name)">
+                <QrCode :size="18" />
               </button>
               <button
                 v-if="f.dir && !desktop && !batch"

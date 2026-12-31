@@ -122,6 +122,7 @@ func (d *Desktop) pasteImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stored, err := save(r.Context(), d.folder(), r.URL.Query().Get("dir"), name, body, size, fileTimes{}, saveOptions{})
+	d.log.saved("导入", "本机粘贴", name, stored, size, err)
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
@@ -179,10 +180,10 @@ type uploadResult struct {
 
 // Retain recent successes across a lost HTTP response. Only the first request
 // with a given device and transfer ID is allowed to publish the file.
-func (s *share) upload(w http.ResponseWriter, r *http.Request, device string, access *writeAccess) {
+func (s *share) upload(w http.ResponseWriter, r *http.Request, device Device, access *writeAccess) {
 	q := r.URL.Query()
 	dir, name := q.Get("dir"), q.Get("name")
-	key := uploadKey{device, r.Header.Get("X-AirToss-Transfer")}
+	key := uploadKey{device.ID, r.Header.Get("X-AirToss-Transfer")}
 	if !validName(name) || len(key.id) > 80 {
 		http.Error(w, "文件名或传输编号无效", 400)
 		return
@@ -252,6 +253,7 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, device string, ac
 		}
 		s.mu.Unlock()
 	}
+	s.log.saved("上传", device.Name, name, stored, r.ContentLength, err)
 	if err != nil {
 		writeError(w, err)
 		return

@@ -138,6 +138,7 @@ func TestHiddenDesktop(t *testing.T) {
 	src := filepath.Join(folder, "子目录", "拖入的文件.txt")
 	os.WriteFile(src, []byte("测试内容"), 0600)
 	d := &Desktop{host: "电脑", cfg: Config{Folder: base, PINMode: pinNone}, cfgFile: filepath.Join(t.TempDir(), "settings.json")}
+	d.log = openTransferLog(filepath.Dir(d.cfgFile), nil)
 	opts := appOptions(d)
 	opts.OnStartup = func(ctx context.Context) {
 		d.ctx = ctx
@@ -172,8 +173,12 @@ func TestHiddenDesktop(t *testing.T) {
      const data=new DataTransfer();
      data.items.add(new File([blob],'image.png',{type:'image/png'}));
      setTimeout(()=>window.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data})),700);
-     setTimeout(()=>runtime.EventsEmit('feedback',document.querySelector('.fileList').innerText,
-       document.querySelector('.notice')?.innerText||''),2400)
+     setTimeout(async()=>{
+       document.querySelector('[aria-label="传输记录"]').click();
+       for(let i=0;i<50 && document.querySelectorAll('.historyPanel .panelItem').length!==2;i++)await new Promise(r=>setTimeout(r,30));
+       runtime.EventsEmit('feedback',document.querySelector('.fileList').innerText,
+         document.querySelector('.historyPanel')?.innerText||'');
+     },2400)
     }catch(e){runtime.EventsEmit('feedback',String(e))}
   },1000)`, paths))
 	}
@@ -190,7 +195,8 @@ func TestHiddenDesktop(t *testing.T) {
 	if len(feedback) == 0 {
 		t.Fatal("no WebView feedback")
 	}
-	if text := <-feedback; !strings.Contains(text, "外部新增.txt") || !strings.Contains(text, filepath.Base(folder)) || !strings.Contains(text, "截图 ") {
+	if text := <-feedback; !strings.Contains(text, "外部新增.txt") || !strings.Contains(text, filepath.Base(folder)) ||
+		!strings.Contains(text, "截图 ") || !strings.Contains(text, "拖入的文件.txt") || strings.Count(text, "已保存") != 2 {
 		t.Fatalf("file list did not refresh: %s", text)
 	}
 	shots, _ := filepath.Glob(filepath.Join(base, "截图 *.png"))
