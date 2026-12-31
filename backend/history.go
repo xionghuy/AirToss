@@ -130,7 +130,7 @@ func (w *downloadWriter) WriteHeader(code int) {
 func (w *downloadWriter) Write(p []byte) (int, error) {
 	n, err := w.ResponseWriter.Write(p)
 	w.bytes += int64(n)
-	w.failed = w.failed || err != nil
+	w.failed = w.failed || err != nil || n != len(p)
 	return n, err
 }
 
@@ -149,15 +149,16 @@ func (l *transferLog) download(w http.ResponseWriter, r *http.Request, kind, pee
 		}
 		result := "失败"
 		expected, err := strconv.ParseInt(w.Header().Get("Content-Length"), 10, 64)
-		if complete && !out.failed && r.Context().Err() == nil && (err != nil || expected == out.bytes) {
-			if out.status == http.StatusOK {
-				result = "已发送"
-			} else if out.status == http.StatusPartialContent {
-				result = "分段发送"
-			}
-		}
-		if out.status != http.StatusOK && out.status != http.StatusPartialContent {
-			out.bytes = 0
+		switch {
+		case out.status != http.StatusOK && out.status != http.StatusPartialContent:
+			out.bytes = 0 // Exclude the HTTP error body.
+		case out.failed || r.Context().Err() != nil || (complete && err == nil && expected != out.bytes):
+			// A cancelled download and a broken connection can look identical.
+			result = "发送中断"
+		case complete && out.status == http.StatusPartialContent:
+			result = "分段发送"
+		case complete:
+			result = "已发送"
 		}
 		l.add(Transfer{Kind: kind, Peer: peer, Name: name, Bytes: out.bytes, Result: result})
 	}()

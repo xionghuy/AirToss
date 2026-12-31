@@ -798,6 +798,27 @@ progress {
 .dialog .primary {
   height: 43px;
 }
+.downloadDialog {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.downloadDialog::backdrop {
+  background: #0d254946;
+  backdrop-filter: blur(4px);
+}
+.downloadDialog .dialog {
+  width: min(360px, 90vw);
+  max-height: 88dvh;
+}
+.downloadDialog .fileDetails {
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+}
+.downloadDialog .outline {
+  height: 43px;
+}
 .preview {
   background: #081a37c9;
   cursor: zoom-out;

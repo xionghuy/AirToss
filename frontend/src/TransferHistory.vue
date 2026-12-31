@@ -66,7 +66,7 @@ watch(open, (visible, _, onCleanup) => {
         <button aria-label="关闭传输记录" @click="open = false"><X :size="16" /></button>
       </div>
       <small v-if="history.unsaved" class="warn">无法写入记录，最新记录仅本次可见</small>
-      <small v-else>仅本机保留最近 100 条</small>
+      <small v-else>仅本机保留最近 100 条 · 下载记录不代表对方已保存</small>
       <div class="panelScroll">
         <div v-if="!history.items.length" class="noHistory">暂无传输记录</div>
         <div v-for="(t, i) in history.items" :key="i" class="row panelItem">
@@ -76,7 +76,9 @@ watch(open, (visible, _, onCleanup) => {
             <small class="clip">{{ t.kind }} · {{ t.peer }}{{ t.bytes >= 0 ? ' · ' + size(t.bytes) : '' }}</small>
           </div>
           <div class="result">
-            <small :class="{ warn: t.result === '失败' }">{{ t.result }}</small>
+            <small :class="{ warn: t.result === '失败' }">{{
+              t.kind === '下载' && t.result === '已发送' ? '主机已发送' : t.result
+            }}</small>
             <small :title="new Date(t.time).toLocaleString('zh-CN')">{{ new Date(t.time).toLocaleString('zh-CN',
               { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) }}</small>
           </div>

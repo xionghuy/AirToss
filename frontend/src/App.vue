@@ -123,6 +123,9 @@ const ios =
   !desktop &&
   (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
+const mobileGuest = ios || (!desktop && /Android|Mobi/i.test(navigator.userAgent))
+const downloadDialog = ref<HTMLDialogElement>()
+const pendingDownload = ref<Entry>()
 const photo = ref<Entry>()
 const address = location.host
 const files = ref<Entry[]>([]),
@@ -316,6 +319,13 @@ async function loadFiles(path = dir.value) {
     }
   }
 }
+watch([files, dir, online, locked], ([items, path, connected, needsPin], [, previousPath]) => {
+  const file = pendingDownload.value
+  if (!file) return
+  if (!connected || needsPin || path !== previousPath || !items.some(item =>
+    !item.dir && item.name === file.name && item.size === file.size && item.time === file.time
+  )) downloadDialog.value?.close()
+})
 function refreshFiles() {
   filesPending = loading.value || !!move.value.title || (!desktop && document.hidden)
   if (!filesPending) void loadFiles()
@@ -672,7 +682,7 @@ function drop(e: DragEvent) {
 }
 function paste(e: ClipboardEvent) {
   if (!e.clipboardData?.files.length || waiting.value || locked.value || busy.value ||
-    pendingFolder.value || preview.value || photo.value || fallback.value || !canAdd.value) return
+    pendingFolder.value || pendingDownload.value || preview.value || photo.value || fallback.value || !canAdd.value) return
   if (e.clipboardData.types.includes('text/plain') && e.target instanceof HTMLTextAreaElement) return
   const images = clipboardImages(e.clipboardData.files)
   if (!images.length) return
@@ -696,7 +706,10 @@ function openEntry(f: Entry) {
   else if (ios && isPhoto(f)) photo.value = f
   else if (f.image) preview.value = href(f, true)
   else if (desktop) desktop.Open(dir.value, f.name).catch(tell)
-  else location.assign(href(f))
+  else if (mobileGuest) {
+    pendingDownload.value = f
+    nextTick(() => downloadDialog.value?.showModal())
+  } else location.assign(href(f))
 }
 async function send() {
   const value = text.value
@@ -1107,6 +1120,9 @@ onMounted(async () => {
               >
                 存相册
               </button>
+              <button v-else-if="mobileGuest && !f.image" :aria-label="'下载 ' + f.name" @click="openEntry(f)">
+                <Download />
+              </button>
               <a v-else :href="href(f)" :download="f.name" :aria-label="'下载 ' + f.name"><Download /></a>
             </div>
           </div>
@@ -1179,6 +1195,31 @@ onMounted(async () => {
         <button class="primary" :disabled="busy || !!move.title"><Check />更换并重启共享</button>
       </form>
     </div>
+    <dialog
+      v-if="mobileGuest"
+      ref="downloadDialog"
+      class="downloadDialog"
+      aria-labelledby="downloadTitle"
+      @close="pendingDownload = undefined"
+      @click.self="downloadDialog?.close()"
+    >
+      <div v-if="pendingDownload" class="dialog">
+        <h2 id="downloadTitle">下载文件</h2>
+        <div class="fileDetails">
+          {{ pendingDownload.name }}
+          <small>{{ size(pendingDownload.size) }} · {{ fileTime(pendingDownload.time) }}</small>
+        </div>
+        <div class="row">
+          <button autofocus class="outline grow" @click="downloadDialog?.close()">取消</button>
+          <a
+            class="primary grow"
+            :href="href(pendingDownload)"
+            :download="pendingDownload.name"
+            @click="downloadDialog?.close()"
+          ><Download :size="16" />下载</a>
+        </div>
+      </div>
+    </dialog>
     <PhotoViewer
       v-if="photo"
       :name="photo.name"

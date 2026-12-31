@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"io"
 	"net/http"
@@ -191,6 +192,42 @@ func TestDisconnectOneDevice(t *testing.T) {
 	s.broadcast("files", "all")
 	if _, event, err := other.ReadMessage(); err != nil || string(event) != "files" || len(d.State().Devices) != 1 {
 		t.Fatal("disconnect affected another device")
+	}
+}
+
+func TestDownloadHistoryOutcomes(t *testing.T) {
+	log := openTransferLog(t.TempDir(), nil)
+	for _, tc := range []struct {
+		name   string
+		status int
+		length string
+		cancel bool
+		result string
+		bytes  int64
+	}{
+		{"cancelled stream", 200, "", true, "发送中断", 3},
+		{"short body", 200, "243", false, "发送中断", 3},
+		{"range", 206, "3", false, "分段发送", 3},
+		{"missing file", 404, "", false, "失败", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req := httptest.NewRequestWithContext(ctx, "GET", "/api/file?name=a.txt", nil)
+			log.download(httptest.NewRecorder(), req, "下载", "iPhone", "a.txt", func(w http.ResponseWriter) {
+				if tc.length != "" {
+					w.Header().Set("Content-Length", tc.length)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte("abc"))
+				if tc.cancel {
+					cancel()
+				}
+			})
+			if got := log.items[0]; got.Result != tc.result || got.Bytes != tc.bytes {
+				t.Fatalf("unexpected download record: %+v", got)
+			}
+		})
 	}
 }
 
