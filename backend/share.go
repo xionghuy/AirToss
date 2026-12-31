@@ -45,25 +45,29 @@ type attempts struct {
 	until time.Time
 }
 type share struct {
-	mu                    sync.Mutex
-	base, host, addr, pin string
-	http                  *http.Server
-	clients               map[*websocket.Conn]peer
-	sessions              map[string]Device
-	failed                map[string]attempts
-	history               []Message
-	closed                bool
-	dark                  bool
-	notify                func()
-	received              func(string)
-	fileUpdate            func()
-	uploaded              func(string)
-	archives              map[string]archiveRequest
-	uploads               map[uploadKey]*uploadResult
+	mu              sync.Mutex
+	base, host, pin string
+	endpoints       map[string]*endpoint
+	addresses       []AccessPoint
+	networkIssue    string
+	done            chan struct{}
+	clients         map[*websocket.Conn]peer
+	sessions        map[string]Device
+	failed          map[string]attempts
+	history         []Message
+	closed          bool
+	dark            bool
+	notify          func()
+	received        func(string)
+	fileUpdate      func()
+	uploaded        func(string)
+	pageVisit       func(addr, ip string)
+	archives        map[string]archiveRequest
+	uploads         map[uploadKey]*uploadResult
 }
 
-func newShare(cfg Config, host, addr string, notify func(), received func(string)) *share {
-	s := &share{base: cfg.Folder, host: host, addr: addr, dark: cfg.Dark, notify: notify, received: received,
+func newShare(cfg Config, host string, notify func(), received func(string)) *share {
+	s := &share{base: cfg.Folder, host: host, dark: cfg.Dark, notify: notify, received: received, done: make(chan struct{}),
 		clients: make(map[*websocket.Conn]peer), sessions: make(map[string]Device), failed: make(map[string]attempts),
 		archives: make(map[string]archiveRequest), uploads: make(map[uploadKey]*uploadResult)}
 	switch cfg.PINMode {
@@ -81,13 +85,20 @@ func newShare(cfg Config, host, addr string, notify func(), received func(string
 }
 func (s *share) close() {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
 	s.closed = true
+	close(s.done)
+	endpoints := s.endpoints
+	s.endpoints, s.addresses = nil, nil
 	for c := range s.clients {
 		c.Close()
 	}
 	s.mu.Unlock()
-	if s.http != nil {
-		s.http.Close()
+	for _, ep := range endpoints {
+		ep.server.Close()
 	}
 }
 
@@ -198,7 +209,9 @@ func (s *share) live(w http.ResponseWriter, r *http.Request, d Device) {
 	p := peer{d, make(chan struct{}, 1), make(chan struct{}, 1)}
 	p.state <- struct{}{}
 	s.mu.Lock()
-	if s.closed {
+	// An address may have been removed while the upgrade was in progress.
+	ep := s.endpoints[r.Host]
+	if s.closed || (s.endpoints != nil && (ep == nil || ep.server != r.Context().Value(http.ServerContextKey))) {
 		s.mu.Unlock()
 		return
 	}
@@ -307,7 +320,7 @@ func reply(w http.ResponseWriter, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-func (s *share) handler(assets fs.FS) http.Handler {
+func (s *share) handler(assets fs.FS, addr string) http.Handler {
 	static := http.FileServerFS(assets)
 	// Deliver the host theme before the first paint, including the PIN screen.
 	index, _ := fs.ReadFile(assets, "index.html")
@@ -320,8 +333,8 @@ func (s *share) handler(assets fs.FS) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://"+s.addr+"; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
-		if r.Host != s.addr || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+s.addr) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://"+addr+"; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		if r.Host != addr || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+addr) {
 			http.Error(w, "请使用电脑上显示的地址", 403)
 			return
 		}
@@ -330,6 +343,10 @@ func (s *share) handler(assets fs.FS) http.Handler {
 			return
 		}
 		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			if r.Method == "GET" && r.URL.Path == "/" && s.pageVisit != nil {
+				ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+				s.pageVisit(addr, ip)
+			}
 			if r.Method == "GET" && r.URL.Path == "/" && len(index) != 0 {
 				s.mu.Lock()
 				dark := s.dark

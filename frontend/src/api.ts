@@ -4,7 +4,7 @@ export type Config = {
   temporary: boolean
   minutes: number
 }
-export type ImportItem = { source: string; dir: string; folder: boolean; error?: string }
+export type ImportItem = { source: string; dir: string; folder: boolean; size: number; error?: string }
 export type Entry = { name: string; dir: boolean; size: number; time: number; image: boolean }
 type Device = { id: string; name: string }
 export type State = {
@@ -14,9 +14,10 @@ export type State = {
   devices: Device[]
   messages: { from: string; to: string; name: string; text: string; time: number }[]
   config?: Config
-  url?: string
+  running?: boolean
+  addresses?: { url: string; qr: string }[]
+  networkIssue?: string
   code?: string
-  qr?: string
   expires?: number
 }
 type Native = {
@@ -78,8 +79,9 @@ export function requestID() {
 export function upload(dir: string, sub: string, file: File, id: string, progress: (bytes: number, total: number) => void) {
   return new Promise<string>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', '/api/upload?' + new URLSearchParams({ dir, sub, name: file.name }))
+    xhr.open('POST', (desktop ? '/api/paste?' : '/api/upload?') + new URLSearchParams({ dir, sub, name: file.name }))
     xhr.setRequestHeader('X-AirToss', '1')
+    if (desktop) xhr.setRequestHeader('X-AirToss-Size', String(file.size))
     xhr.setRequestHeader('X-AirToss-Transfer', id)
     if (Number.isSafeInteger(file.lastModified) && file.lastModified > 0) {
       xhr.setRequestHeader('X-AirToss-Modified', String(file.lastModified))

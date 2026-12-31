@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -21,6 +24,7 @@ type importItem struct {
 	Source string `json:"source"`
 	Dir    string `json:"dir"`
 	Folder bool   `json:"folder"`
+	Size   int64  `json:"size"`
 	Error  string `json:"error,omitempty"`
 }
 
@@ -45,6 +49,8 @@ func (d *Desktop) PlanImport(dest string, sources []string) []importItem {
 				jobs = append(jobs, walkImport(source, dest)...)
 				continue
 			}
+		} else {
+			job.Size = st.Size()
 		}
 		jobs = append(jobs, job)
 	}
@@ -79,13 +85,47 @@ func walkImport(source, dest string) []importItem {
 		if n := len(jobs); n > 0 && jobs[n-1].Folder && jobs[n-1].Source == filepath.Dir(path) {
 			jobs = jobs[:n-1]
 		}
-		jobs = append(jobs, importItem{Source: path, Dir: dir, Folder: f.IsDir()})
+		job := importItem{Source: path, Dir: dir, Folder: f.IsDir()}
+		if !job.Folder {
+			info, err := f.Info()
+			if err != nil {
+				job.Error = "无法读取文件信息"
+			} else {
+				job.Size = info.Size()
+			}
+		}
+		jobs = append(jobs, job)
 		return nil
 	})
 	if err != nil {
 		return []importItem{{Source: source, Dir: dest, Error: "无法读取文件夹中的部分内容，请检查权限"}}
 	}
 	return jobs
+}
+
+// This route exists only inside the desktop WebView. Stream pasted pixels
+// through the same temporary-file and name collision handling as imports.
+func (d *Desktop) pasteImage(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	size, err := strconv.ParseInt(r.Header.Get("X-AirToss-Size"), 10, 64)
+	if err != nil || size <= 0 || !validName(name) {
+		http.Error(w, "剪贴板图片无效", 400)
+		return
+	}
+	body := bufio.NewReader(http.MaxBytesReader(w, r.Body, size))
+	header, _ := body.Peek(512)
+	kind := images[strings.ToLower(filepath.Ext(name))]
+	if kind == "" || http.DetectContentType(header) != kind {
+		http.Error(w, "不支持此剪贴板图片格式", 400)
+		return
+	}
+	stored, err := save(r.Context(), d.folder(), r.URL.Query().Get("dir"), name, body, size, fileTimes{}, nil)
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	d.queueFiles()
+	reply(w, stored)
 }
 
 type uploadKey struct{ device, id string }

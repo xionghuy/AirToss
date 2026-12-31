@@ -37,10 +37,12 @@ func TestTrayShare(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := httptest.NewUnstartedServer(nil)
-	s := newShare(d.cfg, d.host, server.Listener.Addr().String(), func() {}, func(string) {})
+	s := newShare(d.cfg, d.host, func() {}, func(string) {})
 	s.uploaded = d.receivedFile
-	server.Config.Handler = s.handler(assets)
-	s.http, d.active = server.Config, s
+	addr := server.Listener.Addr().String()
+	server.Config.Handler = s.handler(assets, addr)
+	s.endpoints = map[string]*endpoint{addr: {server: server.Config}}
+	d.active = s
 	server.Start()
 	defer server.Close()
 	client := server.Client()
@@ -158,7 +160,14 @@ func TestHiddenDesktop(t *testing.T) {
      if(!box)throw Error('Not rendered: '+document.body.innerText);
      const rect=box.getBoundingClientRect();
      runtime.EventsEmit('wails:file-drop',rect.left+40,rect.top+20,%s);
-     setTimeout(()=>runtime.EventsEmit('feedback',document.querySelector('.fileList').innerText),2200)
+     const canvas=document.createElement('canvas');
+     canvas.width=canvas.height=16;
+     const blob=await new Promise(resolve=>canvas.toBlob(resolve));
+     const data=new DataTransfer();
+     data.items.add(new File([blob],'image.png',{type:'image/png'}));
+     setTimeout(()=>window.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data})),700);
+     setTimeout(()=>runtime.EventsEmit('feedback',document.querySelector('.fileList').innerText,
+       document.querySelector('.notice')?.innerText||''),2400)
     }catch(e){runtime.EventsEmit('feedback',String(e))}
   },1000)`, paths))
 	}
@@ -172,7 +181,15 @@ func TestHiddenDesktop(t *testing.T) {
 	if len(feedback) == 0 {
 		t.Fatal("no WebView feedback")
 	}
-	if text := <-feedback; !strings.Contains(text, "外部新增.txt") || !strings.Contains(text, filepath.Base(folder)) {
+	if text := <-feedback; !strings.Contains(text, "外部新增.txt") || !strings.Contains(text, filepath.Base(folder)) || !strings.Contains(text, "截图 ") {
 		t.Fatalf("file list did not refresh: %s", text)
+	}
+	shots, _ := filepath.Glob(filepath.Join(base, "截图 *.png"))
+	if len(shots) != 1 {
+		t.Fatalf("expected one pasted screenshot, got %v", shots)
+	}
+	pixels, err := os.ReadFile(shots[0])
+	if err != nil || http.DetectContentType(pixels) != "image/png" {
+		t.Fatal("paste did not save the actual PNG")
 	}
 }

@@ -146,6 +146,17 @@ function navigate(e: KeyboardEvent) {
   right: auto;
   width: 158px;
 }
+.networkPicker button {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 13px;
+  background: transparent;
+}
+.networkPicker [role='listbox'] {
+  left: 0;
+  right: auto;
+  width: 256px;
+}
 .arrow {
   transition: transform 0.16s;
 }

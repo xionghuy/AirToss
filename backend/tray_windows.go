@@ -32,9 +32,45 @@ func (t *systemTray) run(ctx context.Context, d *Desktop) {
 		}
 	}
 	systray.SetOnClick(func(systray.IMenu) { wr.WindowShow(ctx) })
+	var start, stop *systray.MenuItem
+	systray.SetOnRClick(func(menu systray.IMenu) {
+		if !t.ready.Load() {
+			return
+		}
+		// Read the current state on every open, including after auto-expiry.
+		d.mu.Lock()
+		running := d.active != nil
+		d.mu.Unlock()
+		if running {
+			start.Disable()
+			stop.Enable()
+		} else {
+			start.Enable()
+			stop.Disable()
+		}
+		_ = menu.ShowMenu()
+	})
+	report := func(err error) {
+		if err != nil {
+			wr.WindowShow(ctx)
+			wr.EventsEmit(ctx, "trayError", err.Error())
+		}
+	}
 	systray.Run(func() {
 		systray.SetIcon(trayIcon)
 		systray.SetTooltip(appName)
+		start = systray.AddMenuItem("开启共享", "")
+		start.Click(func() {
+			report(d.Start())
+			wr.EventsEmit(ctx, "sync")
+		})
+		stop = systray.AddMenuItem("停止共享", "")
+		stop.Click(func() {
+			d.Stop()
+			wr.EventsEmit(ctx, "sync")
+		})
+		systray.AddMenuItem("打开共享目录", "").Click(func() { report(d.Open("", "")) })
+		systray.AddSeparator()
 		systray.AddMenuItem("彻底退出", "").Click(systray.Quit)
 		t.ready.Store(true)
 	}, func() {

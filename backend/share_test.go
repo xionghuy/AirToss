@@ -103,7 +103,7 @@ func TestPINModes(t *testing.T) {
 		if reopened.cfg != cfg {
 			t.Fatalf("failed to restore %s", mode)
 		}
-		s := newShare(reopened.cfg, "电脑", "localhost", func() {}, func(string) {})
+		s := newShare(reopened.cfg, "电脑", func() {}, func(string) {})
 		login := func(pin string, want int) {
 			t.Helper()
 			r := httptest.NewRequest("POST", "/api/login", strings.NewReader(`{"pin":"`+pin+`"}`))
@@ -147,8 +147,9 @@ func TestTransferAndMessages(t *testing.T) {
 	base := t.TempDir()
 	received := make(chan string, 1)
 	server := httptest.NewUnstartedServer(nil)
-	s := newShare(Config{Folder: base, PINMode: pinRandom}, "书房电脑", server.Listener.Addr().String(), func() {}, func(m string) { received <- m })
-	server.Config.Handler = s.handler(assets)
+	s := newShare(Config{Folder: base, PINMode: pinRandom}, "书房电脑", func() {}, func(m string) { received <- m })
+	addr := server.Listener.Addr().String()
+	server.Config.Handler = s.handler(assets, addr)
 	server.Start()
 	defer server.Close()
 	defer s.close()
@@ -180,7 +181,7 @@ func TestTransferAndMessages(t *testing.T) {
 	u, _ := url.Parse(server.URL)
 	req := http.Header{}
 	req.Add("Cookie", client.Jar.Cookies(u)[0].String())
-	conn, _, err := websocket.DefaultDialer.Dial("ws://"+s.addr+"/api/live", req)
+	conn, _, err := websocket.DefaultDialer.Dial("ws://"+addr+"/api/live", req)
 	if err != nil {
 		t.Fatal(err)
 	}

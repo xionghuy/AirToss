@@ -21,12 +21,12 @@ import (
 
 func TestFolderUploadRetryAndArchive(t *testing.T) {
 	base := t.TempDir()
-	s := newShare(Config{Folder: base, PINMode: pinNone}, "PC", "test", func() {}, func(string) {})
+	s := newShare(Config{Folder: base, PINMode: pinNone}, "PC", func() {}, func(string) {})
 	s.sessions["one"] = Device{"one", "phone"}
 	s.sessions["two"] = Device{"two", "PC"}
 	var receipts []string
 	s.uploaded = func(name string) { receipts = append(receipts, name) }
-	handler := s.handler(assets)
+	handler := s.handler(assets, "test")
 	call := func(owner, method, path, id, body string, want int) []byte {
 		t.Helper()
 		req := httptest.NewRequest(method, "http://test/api/"+path, strings.NewReader(body))
@@ -54,6 +54,9 @@ func TestFolderUploadRetryAndArchive(t *testing.T) {
 	}
 	call("one", "POST", "folder?dir=photos/../other", "", "", 400)
 	call("one", "POST", "archive", "", `{"names":["photos"]}`, 400)
+	call("one", "POST", "archive", "", `{"folder":"../photos"}`, 400)
+	call("one", "POST", "archive", "", `{"folder":"photos","names":["one"]}`, 400)
+	call("one", "POST", "archive", "", `{"dir":"photos/day1","folder":"B.txt"}`, 400)
 	call("one", "POST", "archive", "", `{"dir":"photos/day1","names":["B.txt","B.txt"]}`, 400)
 	body := `{"dir":"photos/day1","names":["春.txt","B.txt"]}`
 	call("", "POST", "archive", "", body, 401)
@@ -78,6 +81,40 @@ func TestFolderUploadRetryAndArchive(t *testing.T) {
 		f.Close()
 		if err != nil || string(got) != want {
 			t.Fatalf("wrong ZIP content for %s: %v", name, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(base, "photos", ".hidden"), []byte("skip"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(call("one", "POST", "archive", "", `{"folder":"photos"}`, 200), &id); err != nil {
+		t.Fatal(err)
+	}
+	url = "archive?id=" + id
+	call("two", "GET", url, "", "", 404)
+	data = call("one", "GET", url, "", "", 200)
+	call("one", "GET", url, "", "", 404)
+	z, err = zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil || len(z.File) != 5 {
+		t.Fatalf("folder ZIP should contain only 3 directories and 2 files: %v", err)
+	}
+	wantFiles := map[string]string{
+		"photos/": "", "photos/empty/": "", "photos/day1/": "",
+		"photos/day1/春.txt": "first", "photos/day1/B.txt": "second",
+	}
+	for _, entry := range z.File {
+		want, ok := wantFiles[entry.Name]
+		if !ok {
+			t.Fatalf("unexpected ZIP entry %s", entry.Name)
+		}
+		delete(wantFiles, entry.Name)
+		f, err := entry.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := io.ReadAll(f)
+		f.Close()
+		if err != nil || string(content) != want {
+			t.Fatalf("folder ZIP contents of %s: %q, %v", entry.Name, content, err)
 		}
 	}
 }
@@ -114,7 +151,7 @@ func TestThumbnailAndOriginal(t *testing.T) {
 
 func TestMessageRetries(t *testing.T) {
 	var copies atomic.Int32
-	s := newShare(Config{PINMode: pinNone}, "PC", "", func() {}, func(string) { copies.Add(1) })
+	s := newShare(Config{PINMode: pinNone}, "PC", func() {}, func(string) { copies.Add(1) })
 	send := func(from, id string) {
 		if err := s.send(Device{from, from}, "host", "same text", id); err != nil {
 			t.Error(err)
@@ -134,7 +171,7 @@ func TestMessageRetries(t *testing.T) {
 
 func TestTemporaryShare(t *testing.T) {
 	cfg := Config{Folder: t.TempDir(), PINMode: pinNone}
-	s := newShare(cfg, "PC", "", func() {}, func(string) {})
+	s := newShare(cfg, "PC", func() {}, func(string) {})
 	d := &Desktop{cfg: cfg, cfgFile: filepath.Join(t.TempDir(), "settings.json"), active: s}
 	if d.SetTemporary(true, 0) == nil || d.SetTemporary(true, 1441) == nil {
 		t.Fatal("invalid duration accepted")

@@ -4,7 +4,7 @@ import ChoicePicker from './ChoicePicker.vue'
 import PhotoViewer from './PhotoViewer.vue'
 import ShareTimer from './ShareTimer.vue'
 import { version } from '../package.json'
-import { useTransfers } from './transfers'
+import { clipboardImages, useTransfers } from './transfers'
 import {
   ChevronRight,
   Moon,
@@ -34,6 +34,7 @@ import {
   Send,
   QrCode,
   Monitor,
+  Network,
   LoaderCircle,
   Check,
   LockKeyhole,
@@ -90,7 +91,29 @@ const online = ref(false),
   pinInput = ref<HTMLInputElement>(),
   pin = ref(''),
   loginError = ref('')
-const running = computed(() => !!state.value.url)
+const running = computed(() => !!state.value.running)
+const selectedURL = ref('')
+const addresses = computed(() => state.value.addresses ?? [])
+const endpoint = computed(() => addresses.value.find(a => a.url === selectedURL.value) ?? addresses.value[0])
+const addressOptions = computed(() => addresses.value.map(({ url }) => ({
+  id: url, name: url.slice(7, -1), icon: Network,
+})))
+const checking = ref(false)
+const checkResult = ref('')
+let checkTimer: number
+function stopCheck(result = '') {
+  clearTimeout(checkTimer)
+  checking.value = false
+  checkResult.value = result
+}
+function checkConnection() {
+  if (checking.value || checkResult.value) return stopCheck()
+  checking.value = true
+  checkTimer = window.setTimeout(() => {
+    stopCheck('未收到访问，请检查 Wi-Fi 隔离和路由')
+  }, 30000)
+}
+watch(() => endpoint.value?.url, () => stopCheck())
 const ios =
   !desktop &&
   (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
@@ -107,9 +130,13 @@ const pendingFolder = ref(''),
   dragging = ref(false)
 const preview = ref(''),
   fileInput = ref<HTMLInputElement>()
+watch(endpoint, (next, previous) => {
+  if (previous && preview.value === previous.qr) preview.value = next?.qr ?? ''
+  if (selectedURL.value && selectedURL.value !== next?.url) selectedURL.value = ''
+})
 const toast = ref(''),
   fallback = ref('')
-const { move, progress, notice, dismiss, transfer } = useTransfers(tell, () => void connect())
+const { move, eta, progress, notice, dismiss, transfer } = useTransfers(tell, () => void connect())
 const batch = ref(false), checked = ref<string[]>([]), packing = ref(false)
 const selectedNames = computed(() => new Set(checked.value))
 const downloadable = computed(() => files.value.filter(f => !f.dir).map(f => f.name))
@@ -244,19 +271,20 @@ function toggleFile(name: string) {
   if (checked.value.includes(name)) checked.value = checked.value.filter(n => n !== name)
   else checked.value.push(name)
 }
-async function downloadBatch() {
-  if (!checked.value.length || packing.value) return
+async function downloadArchive(folder?: string) {
+  if ((!folder && !checked.value.length) || packing.value) return
   packing.value = true
   try {
-    const id = await api<string>('archive', { dir: dir.value, names: checked.value })
+    const names = folder ? undefined : [...checked.value]
+    const id = await api<string>('archive', { dir: dir.value, names, folder })
     const link = document.createElement('a')
     link.href = '/api/archive?' + new URLSearchParams({ id })
-    link.download = 'AirToss.zip'
+    link.download = folder ? `${folder}.zip` : 'AirToss.zip'
     document.body.append(link)
     link.click()
     link.remove()
-    tell(`已开始下载 ${checked.value.length} 个文件`)
-    cancelBatch()
+    tell(folder ? `已开始下载 ${folder}.zip` : `已开始下载 ${names?.length} 个文件`)
+    if (!folder) cancelBatch()
   } catch (e) {
     tell(e)
   } finally {
@@ -269,6 +297,7 @@ async function sync() {
   const latest = desktop ? await desktop.State() : await api<State>('state')
   if (id !== refreshId) return
   if (desktop) {
+    if (!latest.running) pendingFolder.value = ''
     if (latest.devices.length === 1) target.value = latest.devices[0].id
     else if (target.value !== 'all' && !latest.devices.some((x) => x.id === target.value))
       target.value = 'all'
@@ -382,6 +411,8 @@ function endChatInput() {
   restoreAfterKeyboard()
 }
 onUnmounted(() => {
+  window.removeEventListener('paste', paste)
+  clearTimeout(checkTimer)
   clearTimeout(stateTimer)
   clearTimeout(retry)
   clearTimeout(timer)
@@ -544,6 +575,16 @@ function drop(e: DragEvent) {
   dragging.value = false
   if (!desktop && online.value && e.dataTransfer) void transfer(dir.value, e.dataTransfer)
 }
+function paste(e: ClipboardEvent) {
+  if (!e.clipboardData?.files.length || waiting.value || locked.value || busy.value ||
+    pendingFolder.value || preview.value || photo.value || fallback.value || (!desktop && !online)) return
+  if (e.clipboardData.types.includes('text/plain') && e.target instanceof HTMLTextAreaElement) return
+  const images = clipboardImages(e.clipboardData.files)
+  if (!images.length) return
+  e.preventDefault()
+  if (move.value.title) return tell('请等待当前传输完成后再粘贴')
+  void transfer(dir.value, images)
+}
 function href(f: Entry, inline: boolean | 'thumb' = false) {
   return (
     '/api/file?' +
@@ -598,6 +639,7 @@ watch(tab, () => {
   if (ios && tab.value !== 'chat') composer.value?.blur()
 })
 onMounted(async () => {
+  window.addEventListener('paste', paste)
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       pendingFolder.value = ''
@@ -628,6 +670,10 @@ onMounted(async () => {
     runtime.EventsOn('sync', queueState)
     runtime.EventsOn('files', refreshFiles)
     runtime.EventsOn('received', tell)
+    runtime.EventsOn('trayError', tell)
+    runtime.EventsOn('pageVisit', (url: string, ip: string) => {
+      if (checking.value && endpoint.value?.url === url) stopCheck(`已收到 ${ip} 的网页请求`)
+    })
     runtime.EventsOn('expired', () => {
       queueState()
       tell('临时共享已到期，连接已关闭')
@@ -707,12 +753,30 @@ onMounted(async () => {
       <section v-if="desktop" class="hero between">
         <div class="details">
           <div class="row">
-            <b class="status" :class="{ on: running }">{{
-              running ? '共享已开启' : '尚未开启共享'
-            }}</b><i />{{ running ? '同一局域网内扫码或输入地址连接' : '开启后，局域网设备可访问共享目录' }}
+            <b class="status" :class="{ on: !!endpoint }">{{
+              running ? endpoint ? '共享已开启' : '等待网络' : '尚未开启共享'
+            }}</b><i />
+            <span v-if="checking || checkResult" class="clip" role="status" :title="checkResult">
+              {{ checking ? '请用手机重新扫码或刷新网页…' : checkResult }}
+            </span>
+            <ChoicePicker
+              v-else-if="addresses.length > 1"
+              class="networkPicker"
+              label="切换访问地址"
+              menu-id="network-addresses"
+              :options="addressOptions"
+              :model-value="endpoint.url"
+              :placeholder="`切换地址 · ${addresses.length} 个可用`"
+              @update:model-value="selectedURL = $event"
+            />
+            <span v-else class="clip" :title="state.networkIssue">{{ state.networkIssue ||
+              (running ? '扫码或输入地址连接' : '开启后，局域网设备可访问共享目录') }}</span>
+            <button v-if="endpoint" class="checkNetwork" @click="checkConnection">
+              {{ checking ? '取消检测' : checkResult ? '完成' : '连接检测' }}
+            </button>
           </div>
-          <button v-if="running" class="address" title="复制访问地址" @click="copy(state.url!)">
-            {{ state.url?.slice(7, -1) }}<Copy />
+          <button v-if="endpoint" class="address" title="复制访问地址" @click="copy(endpoint.url)">
+            {{ endpoint.url.slice(7, -1) }}<Copy />
           </button>
           <div v-else class="address stopped clip" :title="state.host">{{ state.host }}</div>
           <div class="row controls">
@@ -738,7 +802,7 @@ onMounted(async () => {
           </div>
         </div>
         <div class="connection">
-          <div v-if="state.qr" class="pin" :class="{ inactive: !state.code }">
+          <div v-if="running" class="pin" :class="{ inactive: !state.code }">
             <LockKeyhole v-if="state.code" :size="15" />
             PIN 码 <strong v-if="state.code">{{ state.code }}</strong><span v-else>已关闭</span>
           </div>
@@ -752,9 +816,10 @@ onMounted(async () => {
             :disabled="busy"
             @update:model-value="choosePIN"
           />
-          <button v-if="state.qr" class="qr" title="放大二维码" @click="preview = state.qr">
-            <img :src="state.qr" alt="扫码访问共享目录" />
+          <button v-if="endpoint" class="qr" title="放大二维码" @click="preview = endpoint.qr">
+            <img :src="endpoint.qr" alt="扫码访问共享目录" />
           </button>
+          <div v-else-if="running" class="qr idle"><QrCode /><span>自动重连中</span></div>
           <button v-else class="qr idle" @click="service" :disabled="busy">
             <QrCode /><span>开启后扫码</span>
           </button>
@@ -806,7 +871,7 @@ onMounted(async () => {
             <button @click="checked = checked.length === downloadable.length ? [] : [...downloadable]">
               {{ checked.length === downloadable.length ? '取消全选' : '全选' }}
             </button>
-            <button class="primary" :disabled="packing || !checked.length || !online" @click="downloadBatch">
+            <button class="primary" :disabled="packing || !checked.length || !online" @click="downloadArchive()">
               <Download :size="16" />下载 ZIP ({{ checked.length }})
             </button>
           </div>
@@ -833,14 +898,19 @@ onMounted(async () => {
             <img src="/upload.svg" alt="" />
             <span
               ><strong>拖入文件或文件夹，或<em>点击选择</em></strong
-              ><small>添加到{{ dir ? '当前目录' : '共享文件夹' }}，其他设备即可下载</small></span
+              ><small>Ctrl + V 粘贴截图到{{ dir ? '当前目录' : '共享文件夹' }}</small></span
             >
           </button>
           <div v-if="move.title" class="transfer">
             <div class="between">
-              <span class="clip">{{ move.title }}</span><small>{{ size(move.speed) }}/s</small>
+              <span class="clip">{{ move.title }}</span>
+              <strong v-if="move.total">{{ Math.floor(100 * move.done / move.total) }}%</strong>
             </div>
-            <progress :value="move.done" :max="move.total || 1"></progress>
+            <progress aria-label="整批传输进度" :value="move.done" :max="move.total || 1"></progress>
+            <div v-if="move.total" class="between">
+              <small>{{ size(move.done) }} / {{ size(move.total) }}</small>
+              <small>{{ size(move.speed) }}/s · {{ eta }}</small>
+            </div>
           </div>
           <div v-if="notice" class="notice row" role="alert">
             <span :title="notice">{{ notice }}</span>
@@ -885,7 +955,14 @@ onMounted(async () => {
                   }}<small>{{ f.dir ? '文件夹' : size(f.size) }}　·　{{ fileTime(f.time) }}</small></span
                 >
               </button>
-              <button v-if="f.dir" aria-label="进入文件夹" @click="openEntry(f)"><ChevronRight /></button>
+              <button
+                v-if="f.dir && !desktop && !batch"
+                title="下载整个文件夹（ZIP）"
+                :aria-label="'下载文件夹 ' + f.name"
+                :disabled="packing || !online"
+                @click="downloadArchive(f.name)"
+              ><Download /></button>
+              <button v-else-if="f.dir" aria-label="进入文件夹" @click="openEntry(f)"><ChevronRight /></button>
               <label v-else-if="batch" class="checkFile">
                 <input v-model="checked" type="checkbox" :value="f.name" :aria-label="'选择 ' + f.name" />
               </label>
@@ -986,7 +1063,7 @@ onMounted(async () => {
     />
     <div v-if="preview" class="veil preview" @click="preview = ''">
       <button aria-label="关闭预览"><X /></button
-      ><img :src="preview" alt="预览" :class="{ code: preview === state.qr }" />
+      ><img :src="preview" alt="预览" :class="{ code: preview === endpoint?.qr }" />
     </div>
     <div v-if="fallback" class="veil" @click.self="fallback = ''">
       <div class="dialog">

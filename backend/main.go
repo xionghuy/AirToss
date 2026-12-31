@@ -3,12 +3,9 @@ package main
 import (
 	"context"
 	"embed"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -17,12 +14,10 @@ import (
 	"sync"
 	"time"
 
-	qrcode "github.com/skip2/go-qrcode"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
-	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -47,11 +42,12 @@ type Config struct {
 }
 type LocalState struct {
 	Snapshot
-	Config  Config `json:"config"`
-	URL     string `json:"url"`
-	Code    string `json:"code"`
-	QR      string `json:"qr"`
-	Expires int64  `json:"expires"`
+	Config       Config        `json:"config"`
+	Running      bool          `json:"running"`
+	Addresses    []AccessPoint `json:"addresses"`
+	NetworkIssue string        `json:"networkIssue"`
+	Code         string        `json:"code"`
+	Expires      int64         `json:"expires"`
 }
 type Desktop struct {
 	ctx           context.Context
@@ -60,7 +56,6 @@ type Desktop struct {
 	cfg           Config
 	cfgFile       string
 	active        *share
-	qr            string
 	expiry        *time.Timer
 	expires       int64
 	stopWatch     func()
@@ -70,36 +65,6 @@ type Desktop struct {
 	notifications bool
 }
 
-func lanIP() string {
-	const hardwareInterface = 1 // MIB_IF_ROW2.HardwareInterface
-	ethernet := ""
-	interfaces, _ := net.Interfaces()
-	for _, nic := range interfaces {
-		if nic.Flags&net.FlagUp == 0 || nic.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		row := windows.MibIfRow2{InterfaceIndex: uint32(nic.Index)}
-		if windows.GetIfEntry2Ex(windows.MibIfTableNormal, &row) != nil || row.InterfaceAndOperStatusFlags&hardwareInterface == 0 {
-			continue
-		}
-		if row.Type != windows.IF_TYPE_IEEE80211 && row.Type != windows.IF_TYPE_ETHERNET_CSMACD {
-			continue
-		}
-		addrs, _ := nic.Addrs()
-		for _, addr := range addrs {
-			if v, ok := addr.(*net.IPNet); ok && v.IP.To4() != nil && v.IP.IsPrivate() {
-				if row.Type == windows.IF_TYPE_IEEE80211 {
-					return v.IP.String()
-				}
-				if ethernet == "" {
-					ethernet = v.IP.String()
-				}
-				break
-			}
-		}
-	}
-	return ethernet
-}
 func newDesktop() *Desktop {
 	home, _ := os.UserHomeDir()
 	appdata, _ := os.UserConfigDir()
@@ -171,9 +136,9 @@ func (d *Desktop) State() LocalState {
 	out := LocalState{Config: d.cfg, Snapshot: Snapshot{Host: d.host, Dark: d.cfg.Dark, Me: "host", Messages: []Message{}, Devices: []Device{}}}
 	if s := d.active; s != nil {
 		out.Snapshot = s.snapshot("host")
-		out.URL = "http://" + s.addr + "/"
+		out.Running = true
+		out.Addresses, out.NetworkIssue = s.networkState()
 		out.Code = s.pin
-		out.QR = d.qr
 		out.Expires = d.expires
 	}
 	return out
@@ -245,8 +210,8 @@ func (d *Desktop) Start() error {
 		return nil
 	}
 	cfg := d.cfg
-	ip := lanIP()
-	if ip == "" {
+	addrs, err := lanAddresses()
+	if err != nil || len(addrs) == 0 {
 		return errors.New("未找到局域网地址，请连接 Wi-Fi 或插入网线后重试")
 	}
 	if root, err := os.OpenRoot(cfg.Folder); err != nil {
@@ -254,35 +219,22 @@ func (d *Desktop) Start() error {
 	} else {
 		root.Close()
 	}
-	addr := fmt.Sprintf("%s:%d", ip, sharePort)
-	ln, err := net.Listen("tcp4", addr)
-	if err != nil {
-		return fmt.Errorf("无法开启共享，请检查网络连接或端口 %d 是否被占用", sharePort)
-	}
-	s := newShare(cfg, d.host, addr, func() { wr.EventsEmit(d.ctx, "sync") }, func(msg string) {
+	s := newShare(cfg, d.host, func() { wr.EventsEmit(d.ctx, "sync") }, func(msg string) {
 		_ = wr.ClipboardSetText(d.ctx, msg)
 	})
 	s.fileUpdate = d.queueFiles
 	s.uploaded = d.receivedFile
-	s.http = &http.Server{Handler: s.handler(assets), ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32768}
-	code, _ := qrcode.New("http://"+addr+"/", qrcode.Medium)
-	code.DisableBorder = true
-	png, _ := code.PNG(-10)
-	d.qr = "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+	s.pageVisit = func(addr, ip string) {
+		wr.EventsEmit(d.ctx, "pageVisit", "http://"+addr+"/", ip)
+	}
+	s.updateAddresses(addrs)
+	if active, issue := s.networkState(); len(active) == 0 {
+		s.close()
+		return errors.New(issue)
+	}
 	d.active = s
 	d.resetExpiry()
-	go func() {
-		if err := s.http.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			d.mu.Lock()
-			if d.active == s {
-				d.active = nil
-				d.resetExpiry()
-			}
-			d.mu.Unlock()
-			s.close()
-			wr.EventsEmit(d.ctx, "sync")
-		}
-	}()
+	go s.watchNetwork()
 	return nil
 }
 func (d *Desktop) Stop() {
@@ -367,7 +319,7 @@ func (d *Desktop) Import(rel, source string) (string, error) {
 		}
 	}
 	stored, err := save(d.ctx, base, rel, name, f, st.Size(), localTimes(st), func(done int64) {
-		wr.EventsEmit(d.ctx, "progress", done, st.Size())
+		wr.EventsEmit(d.ctx, "progress", done, st.Size(), source)
 	})
 	if err == nil {
 		d.queueFiles()
@@ -406,6 +358,10 @@ func appOptions(d *Desktop) *options.App {
 		},
 		DragAndDrop: &options.DragAndDrop{EnableFileDrop: true},
 		AssetServer: &assetserver.Options{Assets: assets, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "POST" && r.URL.Path == "/api/paste" && r.Header.Get("X-AirToss") == "1" {
+				d.pasteImage(w, r)
+				return
+			}
 			if r.Method == "GET" && r.URL.Path == "/api/file" && (r.URL.Query().Get("preview") == "1" || r.URL.Query().Get("thumb") == "1") {
 				serveFile(d.folder(), w, r)
 				return
