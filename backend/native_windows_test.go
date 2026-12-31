@@ -267,7 +267,7 @@ func TestHiddenDesktop(t *testing.T) {
        }
        history.click();
        for(let i=0;i<50 && document.querySelectorAll('.historyPanel .panelItem').length!==2;i++)await new Promise(r=>setTimeout(r,30));
-       const records=document.querySelector('.historyPanel')?.innerText||'';
+       const records=document.querySelector('.historyPanel .panelScroll')?.innerText||'';
        document.querySelector('.controls > button').click();
        for(let i=0;i<50 && document.querySelector('.historyAction');i++)await new Promise(r=>setTimeout(r,30));
        if(document.querySelector('.historyAction, .historyPanel')){

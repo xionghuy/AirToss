@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -19,6 +20,7 @@ type Transfer struct {
 	Peer   string `json:"peer"`
 	Name   string `json:"name"`
 	Bytes  int64  `json:"bytes"`
+	Total  int64  `json:"total,omitempty"` // Full file size, when known for a download.
 	Result string `json:"result"`
 }
 
@@ -160,7 +162,18 @@ func (l *transferLog) download(w http.ResponseWriter, r *http.Request, kind, pee
 		case complete:
 			result = "已发送"
 		}
-		l.add(Transfer{Kind: kind, Peer: peer, Name: name, Bytes: out.bytes, Result: result})
+		var total int64
+		if out.status == http.StatusOK && err == nil && expected > 0 {
+			total = expected
+		} else if out.status == http.StatusPartialContent {
+			// Content-Length covers only the requested range, not the whole file.
+			// Multipart ranges and streaming ZIPs may have no known file size.
+			_, length, _ := strings.Cut(w.Header().Get("Content-Range"), "/")
+			if size, err := strconv.ParseInt(length, 10, 64); err == nil && size > 0 {
+				total = size
+			}
+		}
+		l.add(Transfer{Kind: kind, Peer: peer, Name: name, Bytes: out.bytes, Total: total, Result: result})
 	}()
 	send(out)
 	complete = true

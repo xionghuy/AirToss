@@ -348,6 +348,7 @@ header {
   margin-left: auto;
 }
 .historyPanel .result {
+  flex: none;
   text-align: right;
 }
 .historyPanel small {

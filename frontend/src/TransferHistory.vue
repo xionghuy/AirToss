@@ -9,6 +9,14 @@ const history = ref<TransferHistory>({ items: [], unsaved: false })
 const confirmClear = ref(false)
 let query = 0
 
+type HistoryItem = TransferHistory['items'][number]
+function resultLabel(t: HistoryItem) {
+  if (t.kind !== '下载') return t.result
+  if (t.result === '失败') return '发送失败'
+  const label = t.result === '分段发送' ? '分段发送' : '已发送'
+  const total = t.total && t.total > t.bytes ? ` / ${size(t.total)}` : ''
+  return `${label} ${size(t.bytes)}${total}`
+}
 async function loadHistory() {
   const id = ++query
   try {
@@ -73,12 +81,15 @@ watch(open, (visible, _, onCleanup) => {
           <component :is="t.kind === '导入' ? FolderInput : t.kind === '上传' ? ArrowUpFromLine : ArrowDownToLine" />
           <div class="grow">
             <div class="clip" :title="t.name">{{ t.name }}</div>
-            <small class="clip">{{ t.kind }} · {{ t.peer }}{{ t.bytes >= 0 ? ' · ' + size(t.bytes) : '' }}</small>
+            <small class="clip">
+              {{ t.kind }} · {{ t.peer }}
+              <template v-if="t.kind !== '下载' && t.bytes >= 0"> · {{ size(t.bytes) }}</template>
+              <template v-else-if="t.result === '发送中断'"> · 中断</template>
+              <template v-else-if="t.result === '失败' && t.bytes > 0"> · 已发送 {{ size(t.bytes) }}</template>
+            </small>
           </div>
           <div class="result">
-            <small :class="{ warn: t.result === '失败' }">{{
-              t.kind === '下载' && t.result === '已发送' ? '主机已发送' : t.result
-            }}</small>
+            <small :class="{ warn: t.result === '失败' }">{{ resultLabel(t) }}</small>
             <small :title="new Date(t.time).toLocaleString('zh-CN')">{{ new Date(t.time).toLocaleString('zh-CN',
               { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) }}</small>
           </div>

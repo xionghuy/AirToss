@@ -204,11 +204,12 @@ func TestDownloadHistoryOutcomes(t *testing.T) {
 		cancel bool
 		result string
 		bytes  int64
+		total  int64
 	}{
-		{"cancelled stream", 200, "", true, "发送中断", 3},
-		{"short body", 200, "243", false, "发送中断", 3},
-		{"range", 206, "3", false, "分段发送", 3},
-		{"missing file", 404, "", false, "失败", 0},
+		{"cancelled stream", 200, "", true, "发送中断", 3, 0},
+		{"short body", 200, "243", false, "发送中断", 3, 243},
+		{"range", 206, "3", false, "分段发送", 3, 0},
+		{"missing file", 404, "3", false, "失败", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -224,7 +225,7 @@ func TestDownloadHistoryOutcomes(t *testing.T) {
 					cancel()
 				}
 			})
-			if got := log.items[0]; got.Result != tc.result || got.Bytes != tc.bytes {
+			if got := log.items[0]; got.Result != tc.result || got.Bytes != tc.bytes || got.Total != tc.total {
 				t.Fatalf("unexpected download record: %+v", got)
 			}
 		})
@@ -244,15 +245,23 @@ func TestTransferHistory(t *testing.T) {
 	req := httptest.NewRequest("GET", "http://test/api/file?name="+filepath.Base(path), nil)
 	req.AddCookie(&http.Cookie{Name: "airtoss", Value: "one"})
 	res := httptest.NewRecorder()
-	s.handler(assets, "test").ServeHTTP(res, req)
+	handler := s.handler(assets, "test")
+	handler.ServeHTTP(res, req)
+	req.Header.Set("Range", "bytes=1-2")
+	partial := httptest.NewRecorder()
+	handler.ServeHTTP(partial, req)
 	s.close()
+	if partial.Code != http.StatusPartialContent || partial.Body.String() != "el" {
+		t.Fatalf("unexpected range: %d %s", partial.Code, partial.Body.String())
+	}
 	if res.Code != http.StatusOK || res.Body.String() != "hello" {
 		t.Fatalf("unexpected download: %d %s", res.Code, res.Body.String())
 	}
 	d := &Desktop{log: openTransferLog(dir, nil)}
 	items := d.History().Items
-	if len(items) != 1 || items[0].Name != filepath.Base(path) || items[0].Bytes != 5 ||
-		items[0].Kind != "下载" || items[0].Peer != "iPhone" || items[0].Result != "已发送" {
+	if len(items) != 2 || items[0].Result != "分段发送" || items[0].Bytes != 2 || items[0].Total != 5 ||
+		items[1].Name != filepath.Base(path) || items[1].Bytes != 5 || items[1].Total != 5 ||
+		items[1].Kind != "下载" || items[1].Peer != "iPhone" || items[1].Result != "已发送" {
 		t.Fatal(items)
 	}
 	if err := d.ClearHistory(); err != nil || len(openTransferLog(dir, nil).items) != 0 {

@@ -9,7 +9,7 @@ export type ImportItem = { source: string; dir: string; folder: boolean; size: n
 export type Entry = { name: string; dir: boolean; size: number; time: number; image: boolean }
 type Device = { id: string; name: string; ip: string }
 export type TransferHistory = {
-  items: { kind: string; name: string; bytes: number; time: number; peer: string; result: string }[]
+  items: { kind: string; name: string; bytes: number; total?: number; time: number; peer: string; result: string }[]
   unsaved: boolean
 }
 export type State = {
