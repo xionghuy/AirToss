@@ -260,6 +260,7 @@ header {
   flex: 0 0 88px;
 }
 .serviceStatus {
+  position: relative;
   min-height: 24px;
   white-space: nowrap;
 }
@@ -274,19 +275,18 @@ header {
   gap: 5px;
   opacity: 1;
 }
-.tools .quickAction {
-  color: var(--blue);
-  font-size: 14px;
-  gap: 6px;
-  margin-right: 4px;
-}
-.quickFile {
-  color: var(--muted);
-  width: 28px;
-  height: 40px;
+.historyAction {
+  height: 24px;
   flex: none;
 }
-.panelBackdrop, .panel, .quickVeil {
+.historyAction:is(:hover, [aria-expanded='true']) {
+  color: var(--blue);
+}
+.historyAction[aria-expanded='true'] {
+  position: relative;
+  z-index: 3;
+}
+.panelBackdrop, .panel {
   --wails-draggable: no-drag;
 }
 .panelBackdrop {
@@ -323,6 +323,8 @@ header {
   width: 260px;
 }
 .historyPanel {
+  left: 90px;
+  right: auto;
   width: 408px;
 }
 .panelScroll {
@@ -388,21 +390,6 @@ header {
 }
 .storage small:last-child {
   user-select: text;
-}
-.dialog.quickCard {
-  color: #172844;
-  width: min(342px, 94%);
-  padding: 18px 22px;
-  text-align: center;
-  gap: 12px;
-}
-.quickCard img {
-  width: min(240px, 40vh);
-  align-self: center;
-  background: white;
-  border-radius: 12px;
-  padding: 24px;
-  image-rendering: pixelated;
 }
 .scanCard {
   display: flex;

@@ -90,9 +90,6 @@
 [data-theme='dark'] :is(.notice, .warn) {
   color: #ff9587;
 }
-[data-theme='dark'] .quickCard {
-  color: #edf2fc;
-}
 [data-theme='dark'] .panel {
   background: #121b29;
   border-color: #31425b;

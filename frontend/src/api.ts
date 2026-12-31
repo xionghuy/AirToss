@@ -28,7 +28,6 @@ export type State = {
   expires?: number
   portable?: boolean
   storage?: string
-  quick?: { url: string; qr: string; name: string; bytes: number; expires: number }
 }
 type Native = {
   State(): Promise<State>
@@ -38,8 +37,6 @@ type Native = {
   SetStartup(options: Startup): Promise<void>
   History(): Promise<TransferHistory>
   ClearHistory(): Promise<void>
-  QuickShare(dir: string, name: string, preferred: string): Promise<void>
-  StopQuickShare(): Promise<void>
   Disconnect(id: string): Promise<void>
   Configure(cfg: Config): Promise<void>
   SetDark(dark: boolean): Promise<void>
@@ -60,7 +57,7 @@ declare global {
       Quit(): void
       WindowMinimise(): void
       WindowToggleMaximise(): void
-      EventsOn(name: string, callback: (...args: any[]) => void): void
+      EventsOn(name: string, callback: (...args: any[]) => void): () => void
       OnFileDrop(callback: (x: number, y: number, paths: string[]) => void, target: boolean): void
       ClipboardSetText(text: string): Promise<boolean>
     }

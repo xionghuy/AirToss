@@ -66,7 +66,7 @@ func TestStartupPreferences(t *testing.T) {
 	// Exercise Windows registry serialization outside the real Run key.
 	key := `Software\AirTossTest-` + rand.Text()
 	t.Cleanup(func() { registry.DeleteKey(registry.CURRENT_USER, key) })
-	exe := filepath.Join(t.TempDir(), "测试 目录", "AirToss-1.11.exe")
+	exe := filepath.Join(t.TempDir(), "测试 目录", "AirToss-1.12.exe")
 	for _, want := range []StartupOptions{{Enabled: true}, {true, true, true}, {true, true, false}, {true, false, true}, {}} {
 		if err := writeStartup(key, exe, want); err != nil {
 			t.Fatal(err)
@@ -145,67 +145,31 @@ func TestDisconnectOneDevice(t *testing.T) {
 	}
 }
 
-func TestQuickShareAndHistory(t *testing.T) {
+func TestTransferHistory(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(t.TempDir(), "只分享这个.txt")
+	base := t.TempDir()
+	path := filepath.Join(base, "共享文件.txt")
 	if err := os.WriteFile(path, []byte("hello"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	s := newShare(Config{Folder: base, PINMode: pinNone}, "PC", func() {}, func(string) {})
+	s.log = openTransferLog(dir, nil)
+	s.sessions["one"] = newSession(Device{"one", "iPhone"})
+	req := httptest.NewRequest("GET", "http://test/api/file?name="+filepath.Base(path), nil)
+	req.AddCookie(&http.Cookie{Name: "airtoss", Value: "one"})
+	res := httptest.NewRecorder()
+	s.handler(assets, "test").ServeHTTP(res, req)
+	s.close()
+	if res.Code != http.StatusOK || res.Body.String() != "hello" {
+		t.Fatalf("unexpected download: %d %s", res.Code, res.Body.String())
+	}
 	d := &Desktop{log: openTransferLog(dir, nil)}
-	start := func(ttl time.Duration) string {
-		t.Helper()
-		f, err := os.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := d.startQuick(f, "127.0.0.1", ttl); err != nil {
-			t.Fatal(err)
-		}
-		return d.State().Quick.URL
-	}
-	defer d.StopQuickShare()
-	link := start(time.Minute)
-	client := http.Client{Timeout: 3 * time.Second}
-	for _, test := range []struct {
-		path, method string
-		status       int
-	}{
-		{"api/files", "GET", 404}, {"", "GET", 404}, {"other.txt", "GET", 404},
-		{filepath.Base(link), "POST", 404}, {filepath.Base(link), "HEAD", 200}, {filepath.Base(link), "GET", 200},
-	} {
-		req, _ := http.NewRequest(test.method, link[:strings.LastIndex(link, "/")+1]+test.path, nil)
-		res, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, _ := io.ReadAll(res.Body)
-		res.Body.Close()
-		if res.StatusCode != test.status || (test.method == "GET" && test.status == 200 && string(body) != "hello") {
-			t.Fatalf("unexpected response: %s %s", res.Status, body)
-		}
-	}
-	d.StopQuickShare()
-	if res, err := client.Get(link); err == nil {
-		res.Body.Close()
-		t.Fatal("closed link still active")
-	}
-	if d.State().Running || d.State().Quick != nil {
-		t.Fatal("quick sharing enabled directory sharing")
-	}
-	d.log = openTransferLog(dir, nil)
 	items := d.History().Items
-	if len(items) != 1 || items[0].Name != filepath.Base(path) || items[0].Bytes != 5 || items[0].Result != "已发送" {
+	if len(items) != 1 || items[0].Name != filepath.Base(path) || items[0].Bytes != 5 ||
+		items[0].Kind != "下载" || items[0].Peer != "iPhone" || items[0].Result != "已发送" {
 		t.Fatal(items)
 	}
 	if err := d.ClearHistory(); err != nil || len(openTransferLog(dir, nil).items) != 0 {
 		t.Fatalf("clear: %v", err)
-	}
-	start(50 * time.Millisecond)
-	deadline := time.Now().Add(time.Second)
-	for d.State().Quick != nil && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if d.State().Quick != nil {
-		t.Fatal("link did not expire")
 	}
 }

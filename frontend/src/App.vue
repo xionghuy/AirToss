@@ -3,7 +3,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ChoicePicker from './ChoicePicker.vue'
 import PhotoViewer from './PhotoViewer.vue'
 import ShareTimer from './ShareTimer.vue'
-import DesktopTools from './DesktopTools.vue'
+import DesktopSettings from './DesktopSettings.vue'
+import TransferHistory from './TransferHistory.vue'
 import { version } from '../package.json'
 import { clipboardImages, useTransfers } from './transfers'
 import {
@@ -95,7 +96,6 @@ const online = ref(false),
   pin = ref(''),
   loginError = ref('')
 const running = computed(() => !!state.value.running)
-const tools = ref<InstanceType<typeof DesktopTools>>()
 const devicesOpen = ref(false)
 const disconnecting = ref('')
 watch(running, on => { if (!on) devicesOpen.value = false })
@@ -625,7 +625,7 @@ function drop(e: DragEvent) {
 }
 function paste(e: ClipboardEvent) {
   if (!e.clipboardData?.files.length || waiting.value || locked.value || busy.value ||
-    pendingFolder.value || preview.value || photo.value || fallback.value || state.value.quick || !canAdd.value) return
+    pendingFolder.value || preview.value || photo.value || fallback.value || !canAdd.value) return
   if (e.clipboardData.types.includes('text/plain') && e.target instanceof HTMLTextAreaElement) return
   const images = clipboardImages(e.clipboardData.files)
   if (!images.length) return
@@ -726,7 +726,7 @@ onMounted(async () => {
     })
     runtime.EventsOn('progress', progress)
     runtime.OnFileDrop((_x, _y, paths) => {
-      if (!pendingFolder.value && !preview.value && !state.value.quick && !busy.value) void transfer(dir.value, paths)
+      if (!pendingFolder.value && !preview.value && !busy.value) void transfer(dir.value, paths)
     }, true)
     try {
       await Promise.all([sync(), loadFiles()])
@@ -766,8 +766,7 @@ onMounted(async () => {
     <header class="between" @dblclick.self="desktop && runtime.WindowToggleMaximise()">
       <div class="brand"><img src="/logo.svg" alt="" />AirToss<small>v{{ displayVersion }}</small></div>
       <div v-if="desktop" class="row tools">
-        <DesktopTools ref="tools" :state="state" :preferred="endpoint?.url || ''" :disabled="waiting || busy"
-          @sync="sync().catch(tell)" @tell="tell" @copy="copy" />
+        <DesktopSettings :state="state" :disabled="waiting || busy" @tell="tell" />
         <button :title="themeLabel" :aria-label="themeLabel" :disabled="waiting || busy" @click="toggleTheme">
           <Sun v-if="state.dark" /><Moon v-else />
         </button>
@@ -841,6 +840,7 @@ onMounted(async () => {
             <span v-else class="clip" :title="state.networkIssue">{{
               state.networkIssue || '开启后，局域网设备可访问共享目录'
             }}</span>
+            <TransferHistory v-if="running" @tell="tell" />
             <ChoicePicker
               v-if="addresses.length > 1"
               class="networkPicker"
@@ -1033,10 +1033,6 @@ onMounted(async () => {
                   >{{ f.name
                   }}<small>{{ f.dir ? '文件夹' : size(f.size) }}　·　{{ fileTime(f.time) }}</small></span
                 >
-              </button>
-              <button v-if="desktop && !f.dir" class="quickFile" :title="'快速分享 ' + f.name"
-                :aria-label="'快速分享 ' + f.name" @click="tools?.quickShare(dir, f.name)">
-                <QrCode :size="18" />
               </button>
               <button
                 v-if="f.dir && !desktop && !batch"

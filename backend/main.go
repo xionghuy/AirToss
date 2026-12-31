@@ -51,7 +51,6 @@ type LocalState struct {
 	Expires      int64         `json:"expires"`
 	Portable     bool          `json:"portable"`
 	Storage      string        `json:"storage"`
-	Quick        *QuickLink    `json:"quick,omitempty"`
 }
 type Desktop struct {
 	ctx           context.Context
@@ -62,7 +61,6 @@ type Desktop struct {
 	portable      bool
 	exe           string
 	log           *transferLog
-	quick         *quickShare
 	active        *share
 	expiry        *time.Timer
 	expires       int64
@@ -174,9 +172,6 @@ func (d *Desktop) State() LocalState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	out := LocalState{Config: d.cfg, Portable: d.portable, Storage: filepath.Dir(d.cfgFile), Snapshot: Snapshot{Host: d.host, Dark: d.cfg.Dark, ReadOnly: d.cfg.ReadOnly, Me: "host", Messages: []Message{}, Devices: []OnlineDevice{}}}
-	if d.quick != nil {
-		out.Quick = &d.quick.link
-	}
 	if s := d.active; s != nil {
 		out.Snapshot = s.snapshot("host")
 		out.Running = true
@@ -427,7 +422,6 @@ func appOptions(d *Desktop) *options.App {
 		OnBeforeClose: tray.hideOnClose,
 		OnShutdown: func(ctx context.Context) {
 			tray.stop()
-			d.StopQuickShare()
 			d.Stop()
 			d.stopEvents()
 		},

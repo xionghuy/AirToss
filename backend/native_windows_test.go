@@ -139,6 +139,8 @@ func TestHiddenDesktop(t *testing.T) {
 	os.WriteFile(src, []byte("测试内容"), 0600)
 	d := &Desktop{host: "电脑", cfg: Config{Folder: base, PINMode: pinNone}, cfgFile: filepath.Join(t.TempDir(), "settings.json")}
 	d.log = openTransferLog(filepath.Dir(d.cfgFile), nil)
+	d.active = newShare(d.cfg, d.host, func() {}, func(string) {})
+	d.active.addresses = []AccessPoint{accessPoint("http://127.0.0.1:53721/")}
 	opts := appOptions(d)
 	opts.OnStartup = func(ctx context.Context) {
 		d.ctx = ctx
@@ -174,10 +176,21 @@ func TestHiddenDesktop(t *testing.T) {
      data.items.add(new File([blob],'image.png',{type:'image/png'}));
      setTimeout(()=>window.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data})),700);
      setTimeout(async()=>{
-       document.querySelector('[aria-label="传输记录"]').click();
+       const history=document.querySelector('.serviceStatus .historyAction');
+       if(!history || history.innerText!=='传输记录' || history.querySelector('svg')){
+         runtime.EventsEmit('feedback','Missing history text in the sharing status row');
+         return;
+       }
+       history.click();
        for(let i=0;i<50 && document.querySelectorAll('.historyPanel .panelItem').length!==2;i++)await new Promise(r=>setTimeout(r,30));
-       runtime.EventsEmit('feedback',document.querySelector('.fileList').innerText,
-         document.querySelector('.historyPanel')?.innerText||'');
+       const records=document.querySelector('.historyPanel')?.innerText||'';
+       document.querySelector('.controls > button').click();
+       for(let i=0;i<50 && document.querySelector('.historyAction');i++)await new Promise(r=>setTimeout(r,30));
+       if(document.querySelector('.historyAction, .historyPanel')){
+         runtime.EventsEmit('feedback','History still visible after stopping');
+         return;
+       }
+       runtime.EventsEmit('feedback',document.querySelector('.fileList').innerText, records);
      },2400)
     }catch(e){runtime.EventsEmit('feedback',String(e))}
   },1000)`, paths))
