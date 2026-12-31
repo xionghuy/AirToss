@@ -1,6 +1,6 @@
 # AirToss 项目现状
 
-版本：1.1.0 · 更新日期：2026-12-31 · 原名：LanFly · 目标平台：Windows x64
+版本：1.2 · 更新日期：2026-12-31 · 原名：LanFly · 目标平台：Windows x64
 
 **AirToss 已有可运行的桌面程序。** 一台 Windows 电脑开启共享，其他电脑和手机通过浏览器扫码或输入地址，即可访问共享文件夹、上传下载文件、与主机互发文字。访问端无需安装应用。共享服务、文件和消息都由这台电脑管理，无需云端服务。
 
@@ -44,7 +44,7 @@
 | 项目 | 当前规则 |
 | --- | --- |
 | 配置文件 | `%APPDATA%\AirToss\settings.json`，保存共享目录、PIN 模式、临时共享开关和分钟数、桌面主题。 |
-| 临时共享 | 默认关闭，可设 1–1440 分钟。每次开启或共享中重新保存时开始计时，关闭开关取消倒计时。界面根据主机到期时间本地更新，无需逐秒查询。 |
+| 共享时长 | 与 PIN 码复用同一个下拉控件，提供「30 分钟」「60 分钟」「不限时」（默认），选中即保存。共享中切换时长重新计时，选「不限时」保留连接。旧版已保存的自定义时长沿用至重新选择。界面根据主机到期时间本地更新。 |
 | PIN | 默认无需 PIN；随机模式每次开启共享生成 4 位数字；固定模式始终是 `0000`。共享开启后显示当前状态，停止后才能切换模式。 |
 | 桌面与普通浏览器 | 桌面首次读取 Windows 应用配色，以后记住手动选择；已连接的普通浏览器跟随桌面。 |
 | iPhone | 电脑端或 iPhone 任一开启深色，网页即为深色；仅两端均为浅色时显示白色。 |
@@ -66,7 +66,7 @@
 | [events_windows.go](backend/events_windows.go) | 递归监控目录、合并刷新和接收通知、临时共享定时器。 |
 | [transfer.go](backend/transfer.go) · [transfers.ts](frontend/src/transfers.ts) | 文件夹展开、传输队列、失败重试和上传去重。 |
 | [archive.go](backend/archive.go) · [thumbnail.go](backend/thumbnail.go) | ZIP 下载凭据、流式打包及图片缩略图缓存。 |
-| [ShareTimer.vue](frontend/src/ShareTimer.vue) | 临时共享开关、分钟数和本地倒计时。 |
+| [ShareTimer.vue](frontend/src/ShareTimer.vue) | 共享时长下拉选项和本地倒计时。 |
 | [timestamps_windows.go](backend/timestamps_windows.go) · [movie.go](backend/movie.go) | 读取 EXIF、QuickTime 和视频容器时间，设置 Windows 文件时间。 |
 | [App.vue](frontend/src/App.vue) · [api.ts](frontend/src/api.ts) | 桌面与访客界面、连接重试、传输进度、文字、主题和键盘处理。 |
 | [PhotoViewer.vue](frontend/src/PhotoViewer.vue) · [ChoicePicker.vue](frontend/src/ChoicePicker.vue) | iPhone 原图预览与保存引导、PIN 模式和收件设备选择。 |
@@ -78,7 +78,7 @@
 
 运行需要 Windows x64 和 WebView2 Runtime。构建使用 Go 1.26.12 或更高版本、Wails v2、Vue 3、TypeScript 和 Vite 7，准备 Node.js 22.12 以上及 npm。依赖版本见 [backend/go.mod](backend/go.mod) 和 [frontend/package.json](frontend/package.json)。
 
-在项目根目录打开 PowerShell。若 `build/bin/AirToss.exe` 正在运行，脚本会自动改为输出 `build/bin/AirToss-1.1.0.exe`。切换版本前先从托盘「彻底退出」旧版。
+在项目根目录打开 PowerShell。若 `build/bin/AirToss.exe` 正在运行，脚本会自动改为输出 `build/bin/AirToss-1.2.exe`。切换版本前先从托盘「彻底退出」旧版。
 
 ```powershell
 .\build.ps1               # 首次构建，安装前端依赖

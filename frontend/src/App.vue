@@ -53,6 +53,7 @@ import {
   requestID,
 } from './api'
 
+const displayVersion = version.split('.').slice(0, 2).join('.')
 const state = ref<State>({
   me: '',
   host: '',
@@ -456,6 +457,19 @@ async function toggleTheme() {
     busy.value = false
   }
 }
+async function chooseDuration(minutes: number) {
+  const cfg = state.value.config
+  if (!desktop || !cfg || busy.value || minutes === (cfg.temporary ? cfg.minutes : 0)) return
+  busy.value = true
+  try {
+    await desktop.SetTemporary(minutes !== 0, minutes || cfg.minutes || 30)
+    await sync()
+  } catch (e) {
+    tell(e)
+  } finally {
+    busy.value = false
+  }
+}
 async function choosePIN(pinMode: Config['pinMode']) {
   const cfg = state.value.config
   if (!desktop || !cfg || running.value || busy.value || cfg.pinMode === pinMode) return
@@ -658,7 +672,7 @@ onMounted(async () => {
 <template>
   <div ref="shell" class="shell" :class="desktop ? 'desktop' : 'guest'">
     <header class="between" @dblclick.self="desktop && runtime.WindowToggleMaximise()">
-      <div class="brand"><img src="/logo.svg" alt="" />AirToss<small>v{{ version }}</small></div>
+      <div class="brand"><img src="/logo.svg" alt="" />AirToss<small>v{{ displayVersion }}</small></div>
       <div v-if="desktop" class="row tools">
         <button :title="themeLabel" :aria-label="themeLabel" :disabled="waiting || busy" @click="toggleTheme">
           <Sun v-if="state.dark" /><Moon v-else />
@@ -705,8 +719,13 @@ onMounted(async () => {
             <button :disabled="busy" :class="running ? 'outline' : 'primary'" @click="service">
               {{ running ? '停止共享' : '开启共享' }}
             </button>
-            <ShareTimer v-if="state.config" :config="state.config" :expires="state.expires"
-              :running="running" :busy="busy" @saved="sync().catch(tell)" @error="tell" />
+            <ShareTimer
+              v-if="state.config"
+              :config="state.config"
+              :expires="state.expires"
+              :busy="busy"
+              @change="chooseDuration"
+            />
             <span v-if="running" class="row connected" :title="state.devices.map((v) => v.name).join('、')"
               ><Smartphone :size="16" /><span class="clip">{{
                 !state.devices.length

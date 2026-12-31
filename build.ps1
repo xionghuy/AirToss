@@ -2,6 +2,15 @@ param([switch]$SkipInstall)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
+    $version = (Get-Content -Raw -LiteralPath 'frontend/package.json' | ConvertFrom-Json).version
+    $lockVersions = node -e "const lock = require('./frontend/package-lock.json'); console.log(lock.version, lock.packages[''].version)"
+    $manifest = [xml](Get-Content -Raw -LiteralPath 'backend/resources/airtoss.manifest')
+    if ($version -notmatch '^\d+\.\d+\.0$' -or $lockVersions -ne "$version $version" -or
+        $manifest.assembly.assemblyIdentity.version -ne "$version.0") {
+        throw 'Expected matching X.Y.0 package versions and X.Y.0.0 Windows manifest version.'
+    }
+    $displayVersion = $version -replace '\.0$', ''
+    Write-Host "Building AirToss v$displayVersion"
     if (-not $SkipInstall) {
         npm.cmd ci --prefix frontend --no-audit --no-fund
         if ($LASTEXITCODE) { throw 'npm ci failed' }
@@ -15,8 +24,7 @@ try {
     $output = Join-Path $PSScriptRoot 'build\bin\AirToss.exe'
     $running = @(Get-Process -Name 'AirToss*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path)
     if ($running -contains $output) {
-        $version = (Get-Content -Raw -LiteralPath 'frontend/package.json' | ConvertFrom-Json).version
-        $output = Join-Path $PSScriptRoot "build\bin\AirToss-$version.exe"
+        $output = Join-Path $PSScriptRoot "build\bin\AirToss-$displayVersion.exe"
         if ($running -contains $output) { throw 'Both output files are running. Exit AirToss from the tray before rebuilding.' }
         Write-Host 'AirToss.exe is running. Building a separate versioned executable.'
     }
