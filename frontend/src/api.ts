@@ -108,7 +108,7 @@ export function requestID() {
   // LAN HTTP pages don't have crypto.randomUUID().
   return Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
 }
-// Create the ID at activation, never at render time. The download manager
+// Generate one ID per user action, not per render. The download manager
 // reuses this URL for its probe, parallel ranges and retries.
 export function downloadURL(href: string) {
   const url = new URL(href, location.href)

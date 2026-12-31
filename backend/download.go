@@ -57,10 +57,54 @@ func (g *downloadGroup) include(lo, hi int64) {
 
 const downloadGrace = 6 * time.Second
 
+// Older pages and some system download managers omit the click ID. In that
+// case use one unfinished download for this session and file version. Never
+// combine two explicit IDs or guess between multiple possible downloads.
+// Caller holds s.mu.
+func (s *share) matchDownload(key downloadKey, ranged bool) *downloadGroup {
+	if g := s.downloads[key]; g != nil {
+		if key.id != "" || g.active > 0 || (!g.complete && (g.task != nil || ranged)) {
+			return g
+		}
+		// A fresh untagged GET after completion is a separate download.
+		s.forgetDownload(g)
+	}
+	if key.id != "" {
+		anonymous := key
+		anonymous.id = ""
+		g := s.downloads[anonymous]
+		if g == nil || g.complete || !ranged {
+			return nil
+		}
+		// An untagged probe was followed by a tagged range. Adopt the ID so
+		// subsequent requests for another click remain independent.
+		delete(s.downloads, anonymous)
+		g.key.id = key.id
+		s.downloads[key] = g
+		return g
+	}
+	var match *downloadGroup
+	for k, g := range s.downloads {
+		k.id = ""
+		if k != key || g.complete || (g.task == nil && !ranged) {
+			continue
+		}
+		if match != nil {
+			return nil
+		}
+		match = g
+	}
+	return match
+}
+
 func (s *share) downloadFile(w http.ResponseWriter, r *http.Request, d Device) {
 	q := r.URL.Query()
 	id, dir, name := q.Get("dl"), q.Get("dir"), q.Get("name")
-	if r.Method != "GET" || id == "" || len(id) > 80 {
+	if len(id) > 80 {
+		http.Error(w, "下载编号无效", http.StatusBadRequest)
+		return
+	}
+	if r.Method != "GET" {
 		s.download(w, r, d.Name, name, func(out http.ResponseWriter) { serveFile(s.base, out, r) })
 		return
 	}
@@ -72,7 +116,7 @@ func (s *share) downloadFile(w http.ResponseWriter, r *http.Request, d Device) {
 	defer f.Close()
 	key := downloadKey{d.ID, dir, name, id, st.ModTime().UnixNano(), st.Size()}
 	s.mu.Lock()
-	g := s.downloads[key]
+	g := s.matchDownload(key, r.Header.Get("Range") != "")
 	if s.closed || s.reads == nil || (s.draining && (g == nil || !s.tasks[g.task])) {
 		s.mu.Unlock()
 		expiredRequest(w)

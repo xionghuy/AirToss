@@ -485,7 +485,7 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 			case "/api/file":
 				// Only a range belonging to an admitted download may continue.
 				q := r.URL.Query()
-				if r.Method != "GET" || q.Get("dl") == "" || q.Get("preview") == "1" || q.Get("thumb") == "1" || !validName(q.Get("name")) {
+				if r.Method != "GET" || q.Get("preview") == "1" || q.Get("thumb") == "1" || !validName(q.Get("name")) {
 					expiredRequest(w)
 					return
 				}

@@ -274,7 +274,7 @@ func TestTransferHistory(t *testing.T) {
 	}
 	d := &Desktop{log: openTransferLog(dir, nil)}
 	items := d.History().Items
-	if len(items) != 2 || items[0].Result != "分段发送" || items[0].Bytes != 2 || items[0].Total != 5 ||
+	if len(items) != 2 || items[0].Result != "发送中断" || items[0].Bytes != 2 || items[0].Total != 5 ||
 		items[1].Name != filepath.Base(path) || items[1].Bytes != 5 || items[1].Total != 5 ||
 		items[1].Kind != "下载" || items[1].Peer != "iPhone" || items[1].Result != "已完成" {
 		t.Fatal(items)

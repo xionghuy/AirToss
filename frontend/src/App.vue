@@ -132,7 +132,7 @@ const addressOptions = computed(() => addresses.value.map(({ url }) => ({
 const useDownloadDialog = !desktop && !ios && /Android|Mobi/i.test(navigator.userAgent)
 const expandedFile = ref('')
 const downloadDialog = ref<HTMLDialogElement>()
-const pendingDownload = ref<Entry>()
+const pendingDownload = ref<Entry & { url: string }>()
 const photo = ref<Entry>()
 const address = location.host
 const files = ref<Entry[]>([]),
@@ -859,7 +859,8 @@ function openEntry(f: Entry) {
   else if (desktop) desktop.Open(dir.value, f.name).catch(tell)
   else if (ios) expandedFile.value = expandedFile.value === f.name ? '' : f.name
   else if (useDownloadDialog) {
-    pendingDownload.value = f
+    // Native download managers may capture the link before the click handler runs.
+    pendingDownload.value = { ...f, url: downloadURL(href(f)) }
     nextTick(() => downloadDialog.value?.showModal())
   } else location.assign(downloadURL(href(f)))
 }
@@ -1420,9 +1421,9 @@ onMounted(async () => {
           <button autofocus class="outline grow" @click="downloadDialog?.close()">取消</button>
           <a
             class="primary grow"
-            :href="href(pendingDownload)"
+            :href="pendingDownload.url"
             :download="pendingDownload.name"
-            @click="tagDownload($event); downloadDialog?.close()"
+            @click="downloadDialog?.close()"
           ><Download :size="16" />下载</a>
         </div>
       </div>

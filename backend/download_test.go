@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,7 +27,11 @@ func rangeDownload(t *testing.T, size int64) (*Desktop, func(http.ResponseWriter
 	}
 	h := d.active.handler(assets, "test")
 	return d, func(w http.ResponseWriter, device, id, span string) {
-		r := httptest.NewRequest("GET", "http://test/api/file?name=IMG_1657.mov&dl="+id, nil)
+		url := "http://test/api/file?name=IMG_1657.mov"
+		if id != "" {
+			url += "&dl=" + id
+		}
+		r := httptest.NewRequest("GET", url, nil)
 		r.AddCookie(&http.Cookie{Name: "airtoss", Value: device})
 		if span != "" {
 			r.Header.Set("Range", "bytes="+span)
@@ -58,10 +63,15 @@ func (w *rangeSink) Write(p []byte) (int, error) {
 	return n, nil
 }
 func TestAndroidParallelDownload(t *testing.T) {
+	for _, id := range []string{"click", ""} {
+		t.Run("dl="+id, func(t *testing.T) { testParallelDownload(t, id) })
+	}
+}
+func testParallelDownload(t *testing.T, id string) {
 	const size = 68851170
 	const step = (size + 3) / 4
 	d, send := rangeDownload(t, size)
-	send(&rangeSink{ResponseRecorder: httptest.NewRecorder(), left: 128 << 10}, "one", "click", "")
+	send(&rangeSink{ResponseRecorder: httptest.NewRecorder(), left: 128 << 10}, "one", id, "")
 	if len(d.History().Items) != 0 {
 		t.Fatal("failed a preliminary request")
 	}
@@ -74,7 +84,7 @@ func TestAndroidParallelDownload(t *testing.T) {
 	for i := range 4 {
 		start := i * step
 		w := &rangeSink{ResponseRecorder: httptest.NewRecorder(), left: step + 1024*1024, started: started, release: release}
-		go func() { send(w, "one", "click", strconv.Itoa(start)+"-"); finished <- struct{}{} }()
+		go func() { send(w, "one", id, strconv.Itoa(start)+"-"); finished <- struct{}{} }()
 	}
 	for range 4 {
 		select {
@@ -96,7 +106,10 @@ func TestAndroidParallelDownload(t *testing.T) {
 	if len(items) != 1 || items[0].Bytes != size || items[0].Total != size || items[0].Result != "已完成" || len(d.Activity().Tasks) != 0 {
 		t.Fatal(items, d.Activity())
 	}
-	send(httptest.NewRecorder(), "one", "click", "-12")
+	if id == "" {
+		return
+	}
+	send(httptest.NewRecorder(), "one", id, "-12")
 	if len(d.History().Items) != 1 {
 		t.Fatal("late retry created a second result")
 	}
@@ -129,8 +142,13 @@ func TestRangeOverlapAndGap(t *testing.T) {
 }
 
 func TestDownloadLateResumeAndRepeat(t *testing.T) {
+	for _, tc := range []struct{ first, next string }{{"a", "a"}, {"", ""}, {"a", ""}, {"", "a"}} {
+		t.Run("first="+tc.first+";next="+tc.next, func(t *testing.T) { testLateResume(t, tc.first, tc.next) })
+	}
+}
+func testLateResume(t *testing.T, first, next string) {
 	d, send := rangeDownload(t, 100)
-	send(httptest.NewRecorder(), "one", "a", "0-49")
+	send(httptest.NewRecorder(), "one", first, "0-49")
 	// End the inter-request grace without slowing down the test suite.
 	s := d.active
 	s.mu.Lock()
@@ -142,10 +160,75 @@ func TestDownloadLateResumeAndRepeat(t *testing.T) {
 	if len(items) != 1 || items[0].Result != "发送中断" || items[0].Bytes != 50 {
 		t.Fatal(items)
 	}
-	send(httptest.NewRecorder(), "one", "a", "50-")
+	send(httptest.NewRecorder(), "one", next, "50-")
 	send(httptest.NewRecorder(), "one", "b", "")
 	items = d.History().Items
 	if len(items) != 2 || items[0].Result != "已完成" || items[1].Result != "已完成" {
 		t.Fatal(items)
+	}
+}
+
+// A browser or an older page may hand the system downloader an untagged URL.
+// Replay the observed write counts using four overlapping, open-ended ranges.
+func TestAndroidDownloadWithoutClickID(t *testing.T) {
+	const size = 91228508
+	const step = size / 4
+	for _, tc := range []struct{ name, probe, worker string }{
+		{"untagged", "", ""}, {"workers lost ID", "click", ""}, {"probe missing ID", "", "click"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, send := rangeDownload(t, size)
+			send(&rangeSink{ResponseRecorder: httptest.NewRecorder(), left: 98304}, "one", tc.probe, "")
+			for i, n := range []int{26542080, 22807127, 25165824, 25165824} {
+				start := []int{0, 3 * step, step, 2 * step}[i]
+				send(&rangeSink{ResponseRecorder: httptest.NewRecorder(), left: n}, "one", tc.worker, fmt.Sprintf("%d-", start))
+				if i < 3 {
+					if tasks := d.Activity().Tasks; len(tasks) != 1 || tasks[0].Total != size || len(d.History().Items) != 0 {
+						t.Errorf("part %d: %d live, %d history", i, len(tasks), len(d.History().Items))
+					}
+				}
+			}
+			if items := d.History().Items; len(items) != 1 || items[0].Result != "已完成" || items[0].Bytes != size || items[0].Total != size || len(d.Activity().Tasks) != 0 {
+				t.Fatalf("wanted one full send, got %+v", items)
+			}
+		})
+	}
+}
+
+func TestUntaggedDownloadBoundaries(t *testing.T) {
+	d, send := rangeDownload(t, 100)
+	send(httptest.NewRecorder(), "one", "", "0-49")
+	send(httptest.NewRecorder(), "two", "", "50-")
+	send(httptest.NewRecorder(), "one", "", "0-49")
+	if tasks := d.Activity().Tasks; len(tasks) != 2 || tasks[0].Bytes != 50 || tasks[1].Bytes != 50 {
+		t.Fatal("mixed sessions or double-counted bytes", tasks)
+	}
+	send(httptest.NewRecorder(), "one", "", "50-")
+	send(httptest.NewRecorder(), "one", "", "")
+	if got := d.History().Items; len(got) != 2 || got[0].Bytes != 100 || got[1].Bytes != 100 {
+		t.Fatal("merged two complete downloads", got)
+	}
+	send(httptest.NewRecorder(), "two", "", "0-49")
+	if got := d.History().Items; len(got) != 3 || got[0].Bytes != 100 {
+		t.Fatal(got)
+	}
+}
+
+func TestUntaggedDownloadExpiry(t *testing.T) {
+	d, send := rangeDownload(t, 100)
+	send(httptest.NewRecorder(), "one", "", "0-49")
+	s := d.active
+	s.mu.Lock()
+	s.draining = true
+	s.mu.Unlock()
+	denied := httptest.NewRecorder()
+	send(denied, "two", "", "50-")
+	if denied.Code != http.StatusLocked {
+		t.Fatalf("new transfer after expiry: %d", denied.Code)
+	}
+	resume := httptest.NewRecorder()
+	send(resume, "one", "", "50-")
+	if resume.Code != http.StatusPartialContent || len(d.History().Items) != 1 || len(d.Activity().Tasks) != 0 {
+		t.Fatal("existing download blocked", resume.Code, d.History())
 	}
 }
