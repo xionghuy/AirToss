@@ -252,9 +252,11 @@ header {
 }
 .controls > button {
   min-height: 36px;
+  padding: 0;
+  font-size: 14px;
 }
 .controls > * {
-  flex: none;
+  flex: 0 0 88px;
 }
 .serviceStatus {
   min-height: 24px;

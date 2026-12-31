@@ -116,11 +116,19 @@ function navigate(e: KeyboardEvent) {
   color: var(--blue);
 }
 :is(.shareDuration, .accessMode) button {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) 12px;
+  gap: 0;
+  width: 100%;
   height: 36px;
+  padding: 0 4px;
   border: 1px solid white;
   background: #fffffff2;
   color: #295ba7;
   box-shadow: 0 3px 12px #4677b410;
+}
+:is(.shareDuration, .accessMode) button svg {
+  width: 100%;
 }
 :is(.shareDuration, .accessMode) button:not(:disabled):hover,
 :is(.shareDuration, .accessMode) button[aria-expanded='true'] {
@@ -149,12 +157,7 @@ function navigate(e: KeyboardEvent) {
   width: 184px;
 }
 .shareDuration {
-  flex: none;
   font-variant-numeric: tabular-nums;
-}
-.shareDuration button {
-  min-width: 118px;
-  justify-content: space-between;
 }
 .shareDuration [role='listbox'] {
   left: 0;

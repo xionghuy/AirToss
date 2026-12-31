@@ -22,10 +22,13 @@ watch(() => props.expires, (end, _, cleanup) => {
 const caption = computed(() => {
   if (!props.expires) {
     // Keep a previously saved custom duration accurate until the user changes it.
-    return props.config.temporary ? `${props.config.minutes} 分钟` : undefined
+    const { temporary, minutes } = props.config
+    if (temporary) return minutes >= 100 ? `${minutes} 分` : `${minutes} 分钟`
+    return
   }
   const remaining = Math.max(0, Math.ceil((props.expires - now.value) / 1000))
-  return `剩余 ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`
+  const minutes = String(Math.floor(remaining / 60)).padStart(2, '0')
+  return `${minutes}:${String(remaining % 60).padStart(2, '0')}`
 })
 </script>
 
