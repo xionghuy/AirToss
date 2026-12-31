@@ -123,7 +123,9 @@ const ios =
   !desktop &&
   (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
-const mobileGuest = ios || (!desktop && /Android|Mobi/i.test(navigator.userAgent))
+// Safari already asks before saving. Keep file details inline on iOS.
+const useDownloadDialog = !desktop && !ios && /Android|Mobi/i.test(navigator.userAgent)
+const expandedFile = ref('')
 const downloadDialog = ref<HTMLDialogElement>()
 const pendingDownload = ref<Entry>()
 const photo = ref<Entry>()
@@ -319,6 +321,7 @@ async function loadFiles(path = dir.value) {
     }
   }
 }
+watch([dir, batch, tab, online, locked], () => { expandedFile.value = '' })
 watch([files, dir, online, locked], ([items, path, connected, needsPin], [, previousPath]) => {
   const file = pendingDownload.value
   if (!file) return
@@ -705,7 +708,8 @@ function openEntry(f: Entry) {
   else if (ios && isPhoto(f)) photo.value = f
   else if (f.image) preview.value = href(f, true)
   else if (desktop) desktop.Open(dir.value, f.name).catch(tell)
-  else if (mobileGuest) {
+  else if (ios) expandedFile.value = expandedFile.value === f.name ? '' : f.name
+  else if (useDownloadDialog) {
     pendingDownload.value = f
     nextTick(() => downloadDialog.value?.showModal())
   } else location.assign(href(f))
@@ -1072,7 +1076,12 @@ onMounted(async () => {
           <div class="fileList">
             <div v-if="!files.length" class="empty"><Folder />{{ fileError || '此目录还没有文件' }}</div>
             <div v-for="f in files" :key="f.name" class="item" :class="{ chosen: selectedNames.has(f.name) }">
-              <button class="file" :title="f.name" @click="openEntry(f)">
+              <button
+                class="file"
+                :title="f.name"
+                :aria-expanded="ios && !batch && !f.dir && !isPhoto(f) ? expandedFile === f.name : undefined"
+                @click="openEntry(f)"
+              >
                 <span class="tile" :class="{ folder: f.dir, pdf: /\.pdf$/i.test(f.name) }">
                   <Folder v-if="f.dir" />
                   <template v-else-if="isPhoto(f)"
@@ -1088,8 +1097,9 @@ onMounted(async () => {
                   <File v-else />
                 </span>
                 <span class="clip"
-                  >{{ f.name
-                  }}<small>{{ f.dir ? '文件夹' : size(f.size) }}　·　{{ fileTime(f.time) }}</small></span
+                  >{{ f.name }}
+                  <small v-if="expandedFile === f.name">{{ size(f.size) }} · {{ new Date(f.time).toLocaleString('zh-CN', { hour12: false }) }}</small>
+                  <small v-else>{{ f.dir ? '文件夹' : size(f.size) }}　·　{{ fileTime(f.time) }}</small></span
                 >
               </button>
               <button
@@ -1119,10 +1129,19 @@ onMounted(async () => {
               >
                 存相册
               </button>
-              <button v-else-if="mobileGuest && !f.image" :aria-label="'下载 ' + f.name" @click="openEntry(f)">
+              <button v-else-if="useDownloadDialog && !f.image" :aria-label="'下载 ' + f.name" @click="openEntry(f)">
                 <Download />
               </button>
-              <a v-else :href="href(f)" :download="f.name" :aria-label="'下载 ' + f.name"><Download /></a>
+              <a
+                v-else
+                :class="{ savePhoto: expandedFile === f.name }"
+                :href="href(f)"
+                :download="f.name"
+                :aria-label="'下载 ' + f.name"
+              >
+                <template v-if="expandedFile === f.name">下载</template>
+                <Download v-else />
+              </a>
             </div>
           </div>
         </section>
@@ -1195,7 +1214,7 @@ onMounted(async () => {
       </form>
     </div>
     <dialog
-      v-if="mobileGuest"
+      v-if="useDownloadDialog"
       ref="downloadDialog"
       class="downloadDialog"
       aria-labelledby="downloadTitle"

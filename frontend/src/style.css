@@ -558,6 +558,10 @@ main {
   min-width: 0;
   padding: 9px 0;
 }
+.file[aria-expanded='true'] > .clip {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .file small {
   margin-top: 2px;
 }
