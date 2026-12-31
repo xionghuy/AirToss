@@ -70,7 +70,7 @@ watch(open, (visible, _, onCleanup) => {
       <div class="panelScroll">
         <div v-if="!history.items.length" class="noHistory">暂无传输记录</div>
         <div v-for="(t, i) in history.items" :key="i" class="row panelItem">
-          <component :is="t.kind === '导入' ? FolderInput : t.kind === '上传' ? ArrowDownToLine : ArrowUpFromLine" />
+          <component :is="t.kind === '导入' ? FolderInput : t.kind === '上传' ? ArrowUpFromLine : ArrowDownToLine" />
           <div class="grow">
             <div class="clip" :title="t.name">{{ t.name }}</div>
             <small class="clip">{{ t.kind }} · {{ t.peer }}{{ t.bytes >= 0 ? ' · ' + size(t.bytes) : '' }}</small>
