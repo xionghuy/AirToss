@@ -14,7 +14,7 @@ import (
 )
 
 func TestLANVisitFromRoutedNetwork(t *testing.T) {
-	const addr = "192.168.1.10:53721"
+	const addr = "192.168.1.10:42724"
 	s := newShare(Config{PINMode: pinRandom}, "PC", func() {}, func(string) {})
 	defer s.close()
 	handler := s.handler(assets, addr)

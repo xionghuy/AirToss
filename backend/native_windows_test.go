@@ -225,7 +225,7 @@ func TestHiddenDesktop(t *testing.T) {
 	d := &Desktop{host: "电脑", cfg: Config{Folder: base, PINMode: pinNone}, cfgFile: filepath.Join(t.TempDir(), "settings.json")}
 	d.log = openTransferLog(filepath.Dir(d.cfgFile), nil)
 	d.active = newShare(d.cfg, d.host, func() {}, func(string) {})
-	d.active.addresses = []AccessPoint{accessPoint("http://127.0.0.1:53721/")}
+	d.active.addresses = []AccessPoint{accessPoint("http://127.0.0.1:42724/")}
 	opts := appOptions(d)
 	opts.OnStartup = func(ctx context.Context) {
 		d.ctx = ctx

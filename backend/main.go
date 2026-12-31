@@ -28,7 +28,7 @@ var assets, _ = fs.Sub(embedded, "dist")
 const (
 	appName    = "AirToss"
 	instanceID = "local.AirToss"
-	sharePort  = 53721
+	sharePort  = 42724
 	pinNone    = "none"
 	pinRandom  = "random"
 	pinFixed   = "fixed"
