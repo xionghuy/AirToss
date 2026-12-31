@@ -122,4 +122,14 @@ func TestUnifiedFallbackMigration(t *testing.T) {
 		t.Fatal("lost non-portable preferences or devices")
 	}
 	checkSingleFile(t, dir)
+
+	// A stale settings file must not override the unified configuration on restart.
+	if err := writeJSON(filepath.Join(dir, "settings.json"), Config{Folder: t.TempDir(), PINMode: pinNone}); err != nil {
+		t.Fatal(err)
+	}
+	reopened := Desktop{}
+	reopened.initStorage(home, data, "")
+	if reopened.cfg != cfg {
+		t.Fatal("stale settings replaced the unified configuration")
+	}
 }

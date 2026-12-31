@@ -53,43 +53,6 @@ func TestParallelUploads(t *testing.T) {
 	}
 }
 
-func TestAirTossUpgrade(t *testing.T) {
-	home, appdata := t.TempDir(), t.TempDir()
-	oldFolder := filepath.Join(home, "Documents", "LanFly")
-	if err := os.MkdirAll(oldFolder, 0700); err != nil {
-		t.Fatal(err)
-	}
-	legacy := &Desktop{cfgFile: filepath.Join(appdata, "LanFly", "settings.json")}
-	want := Config{Folder: t.TempDir(), PINMode: pinFixed, Dark: true}
-	if err := legacy.saveConfig(want); err != nil {
-		t.Fatal(err)
-	}
-	open := func() *Desktop {
-		d := &Desktop{cfg: Config{Folder: filepath.Join(home, "Documents", appName), PINMode: pinNone},
-			cfgFile: filepath.Join(appdata, appName, "settings.json")}
-		d.loadUserSettings(home, appdata)
-		return d
-	}
-	d := open()
-	if d.cfg != want {
-		t.Fatalf("did not retain previous settings: %+v", d.cfg)
-	}
-	if err := d.SetDark(false); err != nil {
-		t.Fatal(err)
-	}
-	if open().cfg.Dark {
-		t.Fatal("old preferences replaced newer AirToss settings")
-	}
-	legacy.loadConfig()
-	if legacy.cfg != want {
-		t.Fatal("changed LanFly settings")
-	}
-	appdata = t.TempDir()
-	if open().cfg.Folder != oldFolder {
-		t.Fatal("lost default folder when no preferences were saved")
-	}
-}
-
 func TestPINModes(t *testing.T) {
 	d := Desktop{cfgFile: filepath.Join(t.TempDir(), "settings.json")}
 	folder := t.TempDir()

@@ -153,7 +153,11 @@ func (d *Desktop) initStorage(home, appdata, dir string) {
 	old := filepath.Join(home, "Documents", appName)
 	d.cfg = defaultConfig(old, d.cfg.Dark)
 	d.cfgFile = filepath.Join(appdata, appName, configName)
-	d.loadUserSettings(home, appdata)
+	if exists(d.cfgFile) {
+		d.loadConfig()
+	} else {
+		d.readSettings(filepath.Join(appdata, appName, "settings.json"))
+	}
 	if filepath.IsAbs(dir) && d.initPortable(dir, old) {
 		return
 	}
@@ -189,21 +193,6 @@ func (d *Desktop) initPortable(dir, old string) bool {
 		_ = os.MkdirAll(folder, 0700)
 	}
 	return true
-}
-
-func (d *Desktop) loadUserSettings(home, appdata string) {
-	if exists(d.cfgFile) {
-		d.loadConfig()
-		return
-	}
-	if old := filepath.Join(appdata, appName, "settings.json"); exists(old) {
-		d.readSettings(old)
-		return
-	}
-	if old := filepath.Join(home, "Documents", "LanFly"); isDirectory(old) && !isDirectory(d.cfg.Folder) {
-		d.cfg.Folder = old
-	}
-	d.readSettings(filepath.Join(appdata, "LanFly", "settings.json"))
 }
 
 // Migrate only the selected location. A committed document always wins; old
