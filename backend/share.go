@@ -46,12 +46,13 @@ type Message struct {
 	Time      int64  `json:"time"`
 }
 type Snapshot struct {
-	Host     string         `json:"host"`
-	Dark     bool           `json:"dark"`
-	ReadOnly bool           `json:"readOnly"`
-	Me       string         `json:"me"`
-	Devices  []OnlineDevice `json:"devices"`
-	Messages []Message      `json:"messages"`
+	Host       string         `json:"host"`
+	Dark       bool           `json:"dark"`
+	ReadOnly   bool           `json:"readOnly"`
+	UploadOnly bool           `json:"uploadOnly"`
+	Me         string         `json:"me"`
+	Devices    []OnlineDevice `json:"devices"`
+	Messages   []Message      `json:"messages"`
 }
 type peer struct {
 	Device
@@ -82,6 +83,8 @@ type share struct {
 	archives        map[string]archiveRequest
 	uploads         map[uploadKey]*uploadResult
 	writes          *writeAccess
+	reads           context.Context
+	cancelReads     context.CancelFunc
 }
 
 func newShare(cfg Config, host string, notify func(), received func(string)) *share {
@@ -89,6 +92,7 @@ func newShare(cfg Config, host string, notify func(), received func(string)) *sh
 		clients: make(map[*websocket.Conn]peer), sessions: make(map[string]*session), failed: make(map[string]attempts),
 		archives: make(map[string]archiveRequest), uploads: make(map[uploadKey]*uploadResult)}
 	s.setReadOnly(cfg.ReadOnly)
+	s.setUploadOnly(cfg.UploadOnly)
 	switch cfg.PINMode {
 	case pinNone:
 	case pinFixed:
@@ -102,6 +106,19 @@ func newShare(cfg Config, host string, notify func(), received func(string)) *sh
 	}
 	return s
 }
+
+// Each readable period owns its requests and ZIP tickets. Revoking access
+// also cancels requests that were already streaming before the switch.
+func (s *share) setUploadOnly(enabled bool) {
+	if enabled && s.reads != nil {
+		s.cancelReads()
+		s.reads, s.cancelReads = nil, nil
+		clear(s.archives)
+	} else if !enabled && s.reads == nil {
+		s.reads, s.cancelReads = context.WithCancel(context.Background())
+	}
+}
+
 func (s *share) close() {
 	s.mu.Lock()
 	if s.closed {
@@ -113,6 +130,7 @@ func (s *share) close() {
 		session.cancel()
 	}
 	s.setReadOnly(true)
+	s.setUploadOnly(true)
 	close(s.done)
 	endpoints := s.endpoints
 	s.endpoints, s.addresses = nil, nil
@@ -128,7 +146,7 @@ func (s *share) close() {
 func (s *share) snapshot(id string) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := Snapshot{Host: s.host, Dark: s.dark, ReadOnly: s.writes == nil, Me: id, Devices: []OnlineDevice{}, Messages: []Message{}}
+	out := Snapshot{Host: s.host, Dark: s.dark, ReadOnly: s.writes == nil, UploadOnly: s.reads == nil, Me: id, Devices: []OnlineDevice{}, Messages: []Message{}}
 	if id == "host" {
 		seen := map[string]bool{}
 		for c, p := range s.clients {
@@ -184,6 +202,10 @@ func (d *Desktop) Disconnect(id string) error {
 
 func (s *share) broadcast(kind, target string) {
 	s.mu.Lock()
+	if kind == "files" && s.reads == nil {
+		s.mu.Unlock()
+		return
+	}
 	for _, p := range s.clients {
 		if target != "all" && p.ID != target {
 			continue
@@ -447,17 +469,30 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 			ctx, cancel := context.WithCancel(r.Context())
 			defer cancel()
 			r = r.WithContext(ctx)
-			stopped := make(chan struct{})
-			stop := context.AfterFunc(visitor.ctx, func() {
+			abort := sync.OnceFunc(func() {
 				cancel()
 				controller := http.NewResponseController(w)
 				_ = controller.SetReadDeadline(time.Now())
 				_ = controller.SetWriteDeadline(time.Now())
-				close(stopped)
 			})
+			var stopRead func() bool
+			switch r.URL.Path {
+			case "/api/files", "/api/file", "/api/archive":
+				s.mu.Lock()
+				reads := s.reads
+				s.mu.Unlock()
+				if reads == nil {
+					http.Error(w, "当前仅允许上传文件", http.StatusForbidden)
+					return
+				}
+				stopRead = context.AfterFunc(reads, abort)
+			}
+			stop := context.AfterFunc(visitor.ctx, abort)
 			defer func() {
-				if !stop() {
-					<-stopped
+				peerStopped := !stop()
+				readStopped := stopRead != nil && !stopRead()
+				if peerStopped || readStopped {
+					abort() // Wait for the interrupt before releasing the response writer.
 				}
 			}()
 		}

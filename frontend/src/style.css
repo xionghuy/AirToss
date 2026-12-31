@@ -969,6 +969,26 @@ nav {
 .batchBar {
   margin-bottom: 6px;
 }
+.batchSummary {
+  flex: none;
+  padding: 3px 0 9px;
+  font-variant-numeric: tabular-nums;
+}
+.inbox strong {
+  font-size: 16px;
+  color: inherit;
+}
+.expiryNotice {
+  pointer-events: auto;
+  bottom: auto;
+  top: 52px;
+  gap: 14px;
+  padding: 8px 14px;
+}
+.expiryNotice button {
+  color: #b7d6ff;
+  min-height: 32px;
+}
 .batchBar .primary {
   padding: 0 12px;
 }

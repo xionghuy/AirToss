@@ -36,7 +36,7 @@ func TestParallelUploads(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			b, err := os.ReadFile(filepath.Join(base, "相册", name))
+			b, err := os.ReadFile(filepath.Join(base, "相册", name.Name))
 			if err != nil || string(b) != value {
 				t.Errorf("wrong content: %s %v", b, err)
 			}

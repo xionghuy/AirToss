@@ -112,6 +112,8 @@ async function disconnect(id: string) {
   }
 }
 const guestReadOnly = computed(() => !desktop && state.value.readOnly)
+const guestUploadOnly = computed(() => !desktop && !!state.value.uploadOnly)
+const accessMode = computed(() => state.value.uploadOnly ? 'upload' : state.value.readOnly ? 'read' : 'write')
 const canAdd = computed(() => !!desktop || (online.value && !guestReadOnly.value))
 const selectedURL = ref('')
 const addresses = computed(() => state.value.addresses ?? [])
@@ -200,6 +202,14 @@ const toast = ref(''),
 const { move, eta, progress, notice, dismiss, transfer } = useTransfers(tell, () => void connect(), guestReadOnly)
 const batch = ref(false), checked = ref<string[]>([]), packing = ref(false)
 const selectedNames = computed(() => new Set(checked.value))
+const selectedBytes = computed(() => files.value.reduce((sum, f) =>
+  sum + (!f.dir && selectedNames.value.has(f.name) ? f.size : 0), 0))
+const photos = computed(() => files.value.filter(isPhoto))
+const photoIndex = computed(() => photos.value.findIndex(f => f.name === photo.value?.name))
+function stepPhoto(delta: number) {
+  const next = photos.value[photoIndex.value + delta]
+  if (next) photo.value = next
+}
 const downloadable = computed(() => files.value.filter(f => !f.dir).map(f => f.name))
 const sending = ref(false)
 let lastAttempt: { text: string; target: string; id: string } | undefined
@@ -249,6 +259,7 @@ const pinModes = [
 const accessModes = [
   { id: 'write', name: '可读写', hint: '允许上传和下载' },
   { id: 'read', name: '仅只读', hint: '仅可浏览和下载' },
+  { id: 'upload', name: '仅上传', hint: '不可浏览和下载' },
 ] as const
 const current = computed(() => dir.value.split('/').pop() || '共享文件')
 let timer: number,
@@ -286,7 +297,22 @@ async function copy(value: string) {
     fallback.value = value
   }
 }
+watch(guestUploadOnly, hidden => {
+  if (!hidden) {
+    if (online.value) refreshFiles()
+    return
+  }
+  ++request
+  filesPending = loading.value = false
+  files.value = []
+  dir.value = preview.value = fileError.value = ''
+  photo.value = pendingDownload.value = undefined
+  downloadDialog.value?.close()
+  cancelBatch()
+  dismiss()
+}, { flush: 'sync' })
 async function loadFiles(path = dir.value) {
+  if (guestUploadOnly.value) return
   const id = ++request
   loading.value = true
   try {
@@ -296,6 +322,7 @@ async function loadFiles(path = dir.value) {
     if (id !== request) return
     if (path !== dir.value) cancelBatch()
     files.value = items
+    if (photo.value) photo.value = photos.value.find(f => f.name === photo.value?.name)
     if (checked.value.length) {
       const available = new Set(downloadable.value)
       checked.value = checked.value.filter(name => available.has(name))
@@ -330,6 +357,7 @@ watch([files, dir, online, locked], ([items, path, connected, needsPin], [, prev
   )) downloadDialog.value?.close()
 })
 function refreshFiles() {
+  if (guestUploadOnly.value) return
   filesPending = loading.value || !!move.value.title || (!desktop && document.hidden)
   if (!filesPending) void loadFiles()
 }
@@ -350,6 +378,7 @@ async function downloadArchive(folder?: string) {
   try {
     const names = folder ? undefined : [...checked.value]
     const id = await api<string>('archive', { dir: dir.value, names, folder })
+    if (guestUploadOnly.value) return
     const link = document.createElement('a')
     link.href = '/api/archive?' + new URLSearchParams({ id })
     link.download = folder ? `${folder}.zip` : 'AirToss.zip'
@@ -594,12 +623,29 @@ async function chooseDuration(minutes: number) {
     busy.value = false
   }
 }
-async function chooseAccess(mode: 'read' | 'write') {
-  const readOnly = mode === 'read'
-  if (!desktop || busy.value || state.value.readOnly === readOnly) return
+const expiring = ref(0)
+watch(() => state.value.expires, end => {
+  expiring.value = end && end > Date.now() && end - Date.now() <= 60000 ? end : 0
+})
+async function extendSharing() {
+  if (!desktop || busy.value || !expiring.value) return
   busy.value = true
   try {
-    await desktop.SetReadOnly(readOnly)
+    await desktop.ExtendSharing(expiring.value)
+    await sync()
+    tell('本次共享已延长 30 分钟')
+  } catch (e) {
+    tell(e)
+    queueState()
+  } finally {
+    busy.value = false
+  }
+}
+async function chooseAccess(mode: 'read' | 'write' | 'upload') {
+  if (!desktop || busy.value || accessMode.value === mode) return
+  busy.value = true
+  try {
+    await desktop.SetAccess(mode)
     await sync()
   } catch (e) {
     tell(e)
@@ -682,15 +728,38 @@ function drop(e: DragEvent) {
   dragging.value = false
   if (!desktop && canAdd.value && e.dataTransfer) void transfer(dir.value, e.dataTransfer)
 }
-function paste(e: ClipboardEvent) {
-  if (!e.clipboardData?.files.length || waiting.value || locked.value || busy.value ||
-    pendingFolder.value || pendingDownload.value || preview.value || photo.value || fallback.value || !canAdd.value) return
-  if (e.clipboardData.types.includes('text/plain') && e.target instanceof HTMLTextAreaElement) return
+function pasteBlocked() {
+  return waiting.value || locked.value || busy.value || selecting.value || pendingFolder.value ||
+    pendingDownload.value || preview.value || photo.value || fallback.value || !canAdd.value
+}
+// WebView2 may omit files or whole folders from the DOM paste event. Start
+// the native read on Ctrl+V, letting ordinary text and screenshot paste run.
+let pendingFiles: Promise<string[] | null> | undefined
+function pastePaths(e: KeyboardEvent) {
+  if (!desktop || !e.isTrusted || !e.ctrlKey || e.altKey || e.key.toLowerCase() !== 'v' || e.repeat ||
+      pendingFiles || pasteBlocked() || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return
+  const dest = dir.value
+  pendingFiles = desktop.ClipboardFiles().catch(err => { tell(err); return null })
+  void pendingFiles.then(paths => {
+    if (!paths?.length || pasteBlocked() || dest !== dir.value) return
+    if (move.value.title) return tell('请等待当前传输完成后再粘贴')
+    void transfer(dest, paths)
+  }).finally(() => { pendingFiles = undefined })
+}
+async function paste(e: ClipboardEvent) {
+  if (!e.clipboardData?.files.length || pasteBlocked()) return
+  if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return
   const images = clipboardImages(e.clipboardData.files)
-  if (!images.length) return
+  if (!images.length && !desktop) return
   e.preventDefault()
+  const dest = dir.value
+  const pending = pendingFiles
+  const paths = desktop && e.isTrusted ? await (pending ?? desktop.ClipboardFiles().catch(tell)) : null
+  if (pending && paths?.length) return
+  if (pasteBlocked() || dest !== dir.value) return
   if (move.value.title) return tell('请等待当前传输完成后再粘贴')
-  void transfer(dir.value, images)
+  if (paths?.length) void transfer(dest, paths)
+  else if (images.length) void transfer(dest, images)
 }
 function href(f: Entry, inline: boolean | 'thumb' = false) {
   return (
@@ -705,7 +774,7 @@ function isPhoto(f: Entry) {
 function openEntry(f: Entry) {
   if (batch.value && !f.dir) toggleFile(f.name)
   else if (f.dir) void loadFiles([dir.value, f.name].filter(Boolean).join('/'))
-  else if (ios && isPhoto(f)) photo.value = f
+  else if (!desktop && isPhoto(f)) photo.value = f
   else if (f.image) preview.value = href(f, true)
   else if (desktop) desktop.Open(dir.value, f.name).catch(tell)
   else if (ios) expandedFile.value = expandedFile.value === f.name ? '' : f.name
@@ -752,6 +821,7 @@ watch(tab, () => {
 onMounted(async () => {
   window.addEventListener('paste', paste)
   window.addEventListener('keydown', (e) => {
+    pastePaths(e)
     if (e.key === 'Escape') {
       devicesOpen.value = false
       pendingFolder.value = ''
@@ -783,7 +853,11 @@ onMounted(async () => {
     runtime.EventsOn('files', refreshFiles)
     runtime.EventsOn('received', tell)
     runtime.EventsOn('trayError', tell)
+    runtime.EventsOn('expiring', (deadline: number) => {
+      if (deadline === state.value.expires && deadline > Date.now()) expiring.value = deadline
+    })
     runtime.EventsOn('expired', () => {
+      expiring.value = 0
       queueState()
       tell('临时共享已到期，连接已关闭')
     })
@@ -935,7 +1009,7 @@ onMounted(async () => {
               label="共享权限"
               menu-id="access-modes"
               :options="accessModes"
-              :model-value="state.readOnly ? 'read' : 'write'"
+              :model-value="accessMode"
               :disabled="busy"
               @update:model-value="chooseAccess"
             />
@@ -1009,7 +1083,7 @@ onMounted(async () => {
               {{ checked.length === downloadable.length ? '取消全选' : '全选' }}
             </button>
             <button class="primary" :disabled="packing || !checked.length || !online" @click="downloadArchive()">
-              <Download :size="16" />下载 ZIP ({{ checked.length }})
+              <Download :size="16" />下载 ZIP
             </button>
           </div>
           <div v-else class="between guestActions">
@@ -1019,10 +1093,11 @@ onMounted(async () => {
               <template v-else-if="move.title"><LoaderCircle class="spin" />正在上传</template>
               <template v-else><Upload :size="19" />上传文件</template>
             </button>
-            <button class="selectFiles" :disabled="!downloadable.length || !!move.title" @click="batch = true">
+            <button v-if="!guestUploadOnly" class="selectFiles" :disabled="!downloadable.length || !!move.title" @click="batch = true">
               <ListChecks :size="18" />批量下载
             </button>
           </div>
+          <small v-if="batch" class="batchSummary" role="status">已选 {{ checked.length }} 项，共 {{ size(selectedBytes) }}</small>
           <button
             v-if="!batch"
             class="drop"
@@ -1038,7 +1113,7 @@ onMounted(async () => {
               <img src="/upload.svg" alt="" />
               <span
                 ><strong>拖入文件或文件夹，或<em>点击选择</em></strong
-                ><small>Ctrl + V 粘贴截图到{{ dir ? '当前目录' : '共享文件夹' }}</small></span
+                ><small>Ctrl + V 粘贴{{ desktop ? '文件或' : '' }}截图到{{ dir ? '当前目录' : '共享文件夹' }}</small></span
               >
             </template>
           </button>
@@ -1058,7 +1133,7 @@ onMounted(async () => {
             <button :disabled="!!move.title || !canAdd" @click="transfer(dir)">重试失败项</button>
             <button aria-label="清除失败记录" :disabled="!!move.title" @click="dismiss"><X :size="16" /></button>
           </div>
-          <div v-if="!desktop || dir" class="path" :class="{ root: !dir }">
+          <div v-if="!guestUploadOnly && (!desktop || dir)" class="path" :class="{ root: !dir }">
             <button v-if="dir" title="上一级" @click="loadFiles(dir.split('/').slice(0, -1).join('/'))">
               <ArrowUp />上一级
             </button>
@@ -1073,7 +1148,12 @@ onMounted(async () => {
               <RefreshCw :size="17" :class="{ spin: loading }" />
             </button>
           </div>
-          <div class="fileList">
+          <div v-if="guestUploadOnly" class="empty inbox">
+            <Upload />
+            <strong>仅上传</strong>
+            <small>文件将发送到电脑，共享目录不可见。</small>
+          </div>
+          <div v-else class="fileList">
             <div v-if="!files.length" class="empty"><Folder />{{ fileError || '此目录还没有文件' }}</div>
             <div v-for="f in files" :key="f.name" class="item" :class="{ chosen: selectedNames.has(f.name) }">
               <button
@@ -1240,6 +1320,11 @@ onMounted(async () => {
     </dialog>
     <PhotoViewer
       v-if="photo"
+      :key="href(photo, true)"
+      :ios="ios"
+      :index="photoIndex"
+      :count="photos.length"
+      @step="stepPhoto"
       :name="photo.name"
       :src="href(photo, true)"
       :download-url="href(photo)"
@@ -1273,6 +1358,11 @@ onMounted(async () => {
           @focus="($event.target as HTMLTextAreaElement).select()"
         /><button class="primary" @click="fallback = ''">关闭</button>
       </div>
+    </div>
+    <div v-if="desktop && expiring && expiring === state.expires" class="toast expiryNotice row" role="alert">
+      <span>共享将在 1 分钟内停止</span>
+      <button :disabled="busy" @click="extendSharing">延长 30 分钟</button>
+      <button aria-label="关闭到期提醒" @click="expiring = 0"><X :size="16" /></button>
     </div>
     <div v-if="toast" role="status" class="toast">{{ toast }}</div>
   </div>

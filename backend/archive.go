@@ -80,6 +80,11 @@ func (s *share) prepareArchive(w http.ResponseWriter, r *http.Request, owner str
 	a.owner = owner
 	token := rand.Text()
 	s.mu.Lock()
+	if s.reads == nil || r.Context().Err() != nil {
+		s.mu.Unlock()
+		http.Error(w, "当前无法下载", http.StatusForbidden)
+		return
+	}
 	if len(s.archives) >= 32 {
 		s.mu.Unlock()
 		http.Error(w, "下载任务过多，请稍后重试", 429)

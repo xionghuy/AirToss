@@ -113,8 +113,9 @@ func TestTrayShare(t *testing.T) {
 			if r.StatusCode != 200 || string(b) != "online" {
 				return
 			}
-			for _, name := range []string{"one.txt", "two.txt"} {
-				req, _ := http.NewRequest("POST", server.URL+"/api/upload?name="+name, strings.NewReader("received"))
+			// Only newly published files should contribute to the combined receipt.
+			for _, upload := range []struct{ name, body string }{{"one.txt", "first"}, {"two.txt", "second"}, {"copy.txt", "first"}} {
+				req, _ := http.NewRequest("POST", server.URL+"/api/upload?name="+upload.name, strings.NewReader(upload.body))
 				req.Header.Set("X-AirToss", "1")
 				resp, err := client.Do(req)
 				if err != nil {

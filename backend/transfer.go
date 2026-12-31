@@ -127,8 +127,10 @@ func (d *Desktop) pasteImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	d.queueFiles()
-	reply(w, stored)
+	if !stored.Duplicate {
+		d.queueFiles()
+	}
+	replySaved(w, stored)
 }
 
 var errReadOnly = errors.New("当前为只读共享，无法上传或创建文件夹")
@@ -173,9 +175,29 @@ func writeError(w http.ResponseWriter, err error) {
 }
 
 type uploadKey struct{ device, id string }
+
+func replySaved(w http.ResponseWriter, file savedFile) {
+	if file.Duplicate {
+		w.Header().Set("X-AirToss-Duplicate", "1")
+	}
+	reply(w, file.Name)
+}
+
+func (s *share) replyUpload(w http.ResponseWriter, name string, file savedFile) {
+	s.mu.Lock()
+	uploadOnly := s.reads == nil
+	s.mu.Unlock()
+	if uploadOnly {
+		// A drop box must not expose existing names, collisions or duplicates.
+		reply(w, name)
+		return
+	}
+	replySaved(w, file)
+}
+
 type uploadResult struct {
-	name string
-	at   time.Time
+	savedFile
+	at time.Time
 }
 
 // Retain recent successes across a lost HTTP response. Only the first request
@@ -191,12 +213,12 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, device Device, ac
 	if key.id != "" {
 		s.mu.Lock()
 		if prev := s.uploads[key]; prev != nil {
-			stored := prev.name
+			stored := prev.savedFile
 			s.mu.Unlock()
-			if stored == "" {
+			if stored.Name == "" {
 				http.Error(w, "文件仍在传输，请稍后重试", 409)
 			} else {
-				reply(w, stored)
+				s.replyUpload(w, name, stored)
 			}
 			return
 		}
@@ -204,7 +226,7 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, device Device, ac
 			var oldest uploadKey
 			var at time.Time
 			for k, v := range s.uploads {
-				if v.name != "" && (at.IsZero() || v.at.Before(at)) {
+				if v.Name != "" && (at.IsZero() || v.at.Before(at)) {
 					oldest, at = k, v.at
 				}
 			}
@@ -226,7 +248,7 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, device Device, ac
 		dir += sub
 		err = access.createFolder(s.base, dir)
 	}
-	var stored string
+	var stored savedFile
 	if err == nil {
 		times := uploadTimes(r.Header.Get("X-AirToss-Modified"))
 		// Interrupt a blocked body read as well as active transfers. Wait for
@@ -258,9 +280,11 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, device Device, ac
 		writeError(w, err)
 		return
 	}
-	s.filesChanged()
-	if s.uploaded != nil {
-		s.uploaded(stored)
+	if !stored.Duplicate {
+		s.filesChanged()
+		if s.uploaded != nil {
+			s.uploaded(stored.Name)
+		}
 	}
-	reply(w, stored)
+	s.replyUpload(w, name, stored)
 }

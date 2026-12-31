@@ -89,12 +89,15 @@ func (l *transferLog) add(t Transfer) {
 	}
 }
 
-func (l *transferLog) saved(kind, peer, name, stored string, size int64, err error) {
+func (l *transferLog) saved(kind, peer, name string, stored savedFile, size int64, err error) {
 	result := "已保存"
 	if err != nil {
 		result = "失败"
 	} else {
-		name = stored
+		name = stored.Name
+		if stored.Duplicate {
+			result = "已跳过重复"
+		}
 	}
 	l.add(Transfer{Kind: kind, Peer: peer, Name: name, Bytes: size, Result: result})
 }

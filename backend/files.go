@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -152,6 +154,72 @@ func serveFile(base string, w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, st.ModTime(), f)
 }
 
+type savedFile struct {
+	Name      string `json:"name"`
+	Duplicate bool   `json:"duplicate"`
+}
+
+// Equal files always have equal lengths. Serialize only the final comparison
+// and publication for a size bucket, never the incoming network stream.
+var publishLocks [64]sync.Mutex
+
+func duplicateName(ctx context.Context, root *os.Root, incoming *os.File, size int64, buf []byte, access *writeAccess) string {
+	dir, err := root.Open(".")
+	if err != nil {
+		return ""
+	}
+	defer dir.Close()
+	for {
+		entries, err := dir.ReadDir(128)
+		for _, item := range entries {
+			if ctx.Err() != nil || (access != nil && access.ctx.Err() != nil) {
+				return ""
+			}
+			if !item.Type().IsRegular() || !validName(item.Name()) {
+				continue
+			}
+			st, e := item.Info()
+			if e != nil || st.Size() != size || !st.Mode().IsRegular() {
+				continue
+			}
+			other, e := root.Open(item.Name())
+			if e != nil {
+				continue
+			}
+			equal := equalFiles(ctx, incoming, other, size, buf, access)
+			other.Close()
+			if equal {
+				current, e := root.Lstat(item.Name())
+				if e == nil && current.Mode().IsRegular() && current.Size() == size && current.ModTime().Equal(st.ModTime()) && os.SameFile(st, current) {
+					return item.Name()
+				}
+			}
+		}
+		if err != nil {
+			return ""
+		}
+	}
+}
+
+func equalFiles(ctx context.Context, a, b *os.File, size int64, buf []byte, access *writeAccess) bool {
+	half := len(buf) / 2
+	for off := int64(0); off < size; {
+		if ctx.Err() != nil || (access != nil && access.ctx.Err() != nil) {
+			return false
+		}
+		n := min(int64(half), size-off)
+		x, y := buf[:n], buf[half:half+int(n)]
+		if _, err := a.ReadAt(x, off); err != nil {
+			return false
+		}
+		if _, err := b.ReadAt(y, off); err != nil || !bytes.Equal(x, y) {
+			return false
+		}
+		off += n
+	}
+	return true
+}
+
 type saveOptions struct {
 	report func(int64)
 	access *writeAccess // Only browser uploads are subject to the share mode.
@@ -159,22 +227,22 @@ type saveOptions struct {
 
 // The hidden file is never listed or downloadable. Windows Rename is not
 // exclusive; use a hard link to publish without replacing another upload.
-func save(ctx context.Context, base, rel, name string, src io.Reader, size int64, times fileTimes, opts saveOptions) (string, error) {
+func save(ctx context.Context, base, rel, name string, src io.Reader, size int64, times fileTimes, opts saveOptions) (savedFile, error) {
 	if opts.access != nil && opts.access.ctx.Err() != nil {
-		return "", errReadOnly
+		return savedFile{}, errReadOnly
 	}
 	if !validName(name) {
-		return "", errors.New("该文件名不可用，请重命名")
+		return savedFile{}, errors.New("该文件名不可用，请重命名")
 	}
 	root, err := directory(base, rel)
 	if err != nil {
-		return "", errors.New("目标目录不可用")
+		return savedFile{}, errors.New("目标目录不可用")
 	}
 	defer root.Close()
 	tmp := ".airtoss-" + rand.Text() + ".part"
 	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
-		return "", errors.New("共享目录不可写")
+		return savedFile{}, errors.New("共享目录不可写")
 	}
 	defer root.Remove(tmp)
 	defer f.Close()
@@ -183,15 +251,15 @@ func save(ctx context.Context, base, rel, name string, src io.Reader, size int64
 	var last time.Time
 	for {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return savedFile{}, err
 		}
 		n, readErr := src.Read(buf)
 		if opts.access != nil && opts.access.ctx.Err() != nil {
-			return "", errReadOnly
+			return savedFile{}, errReadOnly
 		}
 		if n > 0 {
 			if _, err := f.Write(buf[:n]); err != nil {
-				return "", errors.New("写入失败，请检查磁盘空间")
+				return savedFile{}, errors.New("写入失败，请检查磁盘空间")
 			}
 			written += int64(n)
 			if opts.report != nil && time.Since(last) > 150*time.Millisecond {
@@ -203,23 +271,32 @@ func save(ctx context.Context, base, rel, name string, src io.Reader, size int64
 			break
 		}
 		if readErr != nil {
-			return "", errors.New("文件传输中断")
+			return savedFile{}, errors.New("文件传输中断")
 		}
 	}
 	if (size >= 0 && written != size) || ctx.Err() != nil {
-		return "", errors.New("传输未完成")
+		return savedFile{}, errors.New("传输未完成")
 	}
+	lock := &publishLocks[written%int64(len(publishLocks))]
+	lock.Lock()
+	defer lock.Unlock()
+	duplicate := duplicateName(ctx, root, f, written, buf, opts.access)
 	ext := path.Ext(name)
-	preserveTimes(f, written, strings.ToLower(ext), times)
+	if duplicate == "" {
+		preserveTimes(f, written, strings.ToLower(ext), times)
+	}
 	if err := f.Close(); err != nil || ctx.Err() != nil {
-		return "", errors.New("传输未完成")
+		return savedFile{}, errors.New("传输未完成")
 	}
 	if opts.access != nil {
 		opts.access.mu.RLock()
 		defer opts.access.mu.RUnlock()
 		if opts.access.ctx.Err() != nil {
-			return "", errReadOnly
+			return savedFile{}, errReadOnly
 		}
+	}
+	if duplicate != "" {
+		return savedFile{Name: duplicate, Duplicate: true}, nil
 	}
 	for i := 0; i < 10000; i++ {
 		dst := name
@@ -228,20 +305,20 @@ func save(ctx context.Context, base, rel, name string, src io.Reader, size int64
 		}
 		err = root.Link(tmp, dst)
 		if err == nil {
-			return dst, nil
+			return savedFile{Name: dst}, nil
 		}
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}
 		// exFAT and removable drives may not support hard links.
 		if err = publishFallback(root, tmp, dst); err == nil {
-			return dst, nil
+			return savedFile{Name: dst}, nil
 		}
 		if !errors.Is(err, fs.ErrExist) {
-			return "", errors.New("无法保存文件，请检查文件名和目录权限")
+			return savedFile{}, errors.New("无法保存文件，请检查文件名和目录权限")
 		}
 	}
-	return "", errors.New("同名文件过多，请重命名")
+	return savedFile{}, errors.New("同名文件过多，请重命名")
 }
 
 func publishFallback(root *os.Root, tmp, dst string) error {

@@ -2,20 +2,35 @@
 import { ref } from 'vue'
 import { Download, Hand, LoaderCircle, X } from 'lucide-vue-next'
 
-defineProps<{ name: string; src: string; downloadUrl: string }>()
-defineEmits<{ close: [] }>()
+defineProps<{ name: string; src: string; downloadUrl: string; ios: boolean; index: number; count: number }>()
+const emit = defineEmits<{ close: []; step: [delta: number] }>()
+let start: Touch | undefined
+function touchStart(e: TouchEvent) {
+  start = e.touches.length === 1 && (window.visualViewport?.scale ?? 1) <= 1 ? e.touches[0] : undefined
+}
+function touchEnd(e: TouchEvent) {
+  const first = start
+  start = undefined
+  const last = e.changedTouches[0]
+  if (!first || !last || last.identifier !== first.identifier || e.touches.length) return
+  const dx = last.clientX - first.clientX, dy = last.clientY - first.clientY
+  if (Math.abs(dx) < 45 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+  if (e.cancelable) e.preventDefault()
+  emit('step', dx < 0 ? 1 : -1)
+}
 const status = ref<'loading' | 'ready' | 'error'>('loading')
 </script>
 
 <template>
-  <div class="veil photoViewer" role="dialog" aria-modal="true" aria-label="存到照片">
+  <div class="veil photoViewer" role="dialog" aria-modal="true" :aria-label="ios ? '存到照片' : '图片预览'">
     <div class="between">
       <span class="clip">{{ name }}</span>
+      <span v-if="count > 1" class="position" aria-live="polite">{{ index + 1 }} / {{ count }}</span>
       <button aria-label="关闭预览" @click="$emit('close')"><X /></button>
     </div>
-    <div class="stage" @click.self="$emit('close')">
+    <div class="stage" @touchstart.passive="touchStart" @touchend="touchEnd" @touchcancel="start = undefined" @click.self="$emit('close')">
       <LoaderCircle v-if="status === 'loading'" class="spin" aria-label="加载原图" />
-      <p v-if="status === 'error'">无法预览原图，请下载到「文件」后打开。</p>
+      <p v-if="status === 'error'">无法预览原图，请下载后打开。</p>
       <img
         v-else
         :src="src"
@@ -26,8 +41,8 @@ const status = ref<'loading' | 'ready' | 'error'>('loading')
       />
     </div>
     <div class="actions">
-      <p v-if="status === 'ready'" class="row"><Hand :size="18" />长按图片，选择「存储到照片」</p>
-      <a :href="downloadUrl" :download="name"><Download :size="15" />下载到「文件」</a>
+      <p v-if="ios && status === 'ready'" class="row"><Hand :size="18" />长按图片，选择「存储到照片」</p>
+      <a :href="downloadUrl" :download="name"><Download :size="15" />{{ ios ? '下载到「文件」' : '下载原图' }}</a>
     </div>
   </div>
 </template>
@@ -51,7 +66,15 @@ button {
   border-radius: 50%;
   background: #ffffff1a;
 }
+.position {
+  margin-left: auto;
+  padding: 0 14px;
+  color: #ccc;
+  white-space: nowrap;
+  font-size: 14px;
+}
 .stage {
+  touch-action: pan-y pinch-zoom;
   width: 100%;
   height: 100%;
   display: flex;

@@ -2,6 +2,7 @@ export type Config = {
   folder: string
   pinMode: 'none' | 'random' | 'fixed'
   readOnly: boolean
+  uploadOnly?: boolean
   temporary: boolean
   minutes: number
 }
@@ -16,6 +17,7 @@ export type State = {
   me: string
   dark: boolean
   readOnly: boolean
+  uploadOnly?: boolean
   host: string
   devices: Device[]
   messages: { from: string; to: string; name: string; text: string; time: number }[]
@@ -26,6 +28,7 @@ export type State = {
   code?: string
   expires?: number
 }
+export type SavedFile = { name: string; duplicate: boolean }
 type Native = {
   State(): Promise<State>
   Start(): Promise<void>
@@ -35,12 +38,14 @@ type Native = {
   Disconnect(id: string): Promise<void>
   Configure(cfg: Config): Promise<void>
   SetDark(dark: boolean): Promise<void>
-  SetReadOnly(readOnly: boolean): Promise<void>
+  SetAccess(mode: 'read' | 'write' | 'upload'): Promise<void>
+  ExtendSharing(deadline: number): Promise<void>
+  ClipboardFiles(): Promise<string[] | null>
   SetTemporary(enabled: boolean, minutes: number): Promise<void>
   PickFolder(): Promise<string>
   PickFiles(): Promise<string[]>
   PlanImport(dir: string, paths: string[]): Promise<ImportItem[]>
-  Import(dir: string, path: string): Promise<string>
+  Import(dir: string, path: string): Promise<SavedFile>
   Files(dir: string): Promise<Entry[]>
   Send(target: string, text: string, id: string): Promise<void>
   Open(dir: string, name: string): Promise<void>
@@ -87,7 +92,7 @@ export function requestID() {
   return Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
 }
 export function upload(dir: string, sub: string, file: File, id: string, progress: (bytes: number, total: number) => void) {
-  return new Promise<string>((resolve, reject) => {
+  return new Promise<SavedFile>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('POST', (desktop ? '/api/paste?' : '/api/upload?') + new URLSearchParams({ dir, sub, name: file.name }))
     xhr.setRequestHeader('X-AirToss', '1')
@@ -102,7 +107,7 @@ export function upload(dir: string, sub: string, file: File, id: string, progres
     xhr.onload = () => {
       if (xhr.status !== 200) return reject(new RequestError(xhr.status, xhr.responseText.trim()))
       try {
-        resolve(JSON.parse(xhr.responseText))
+        resolve({ name: JSON.parse(xhr.responseText), duplicate: xhr.getResponseHeader('X-AirToss-Duplicate') === '1' })
       } catch {
         reject(new Error('未收到传输确认，请重试'))
       }

@@ -146,15 +146,35 @@ func (d *Desktop) SetTemporary(enabled bool, minutes int) error {
 // Called with d.mu held. A stopped timer might already be waiting for the
 // mutex, so a callback can only stop the share and timer it belongs to.
 func (d *Desktop) resetExpiry() {
+	d.cancelExpiry()
+	if d.active != nil && d.cfg.Temporary {
+		d.armExpiry(time.Duration(d.cfg.Minutes) * time.Minute)
+	}
+}
+
+// Extend only the current deadline, keeping the next session's preference.
+func (d *Desktop) ExtendSharing(deadline int64) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	remaining := time.Until(time.UnixMilli(deadline))
+	if d.active == nil || d.expires != deadline || remaining <= 0 || remaining > time.Minute {
+		return errors.New("共享时间已变化")
+	}
+	d.cancelExpiry()
+	d.armExpiry(remaining + 30*time.Minute)
+	return nil
+}
+
+func (d *Desktop) cancelExpiry() {
+	if d.reminder != nil {
+		d.reminder.Stop()
+		d.reminder = nil
+	}
 	if d.expiry != nil {
 		d.expiry.Stop()
 		d.expiry = nil
 	}
 	d.expires = 0
-	if d.active == nil || !d.cfg.Temporary {
-		return
-	}
-	d.armExpiry(time.Duration(d.cfg.Minutes) * time.Minute)
 }
 
 func (d *Desktop) armExpiry(duration time.Duration) {
@@ -167,7 +187,9 @@ func (d *Desktop) armExpiry(duration time.Duration) {
 			d.mu.Unlock()
 			return
 		}
-		d.active, d.expiry, d.expires = nil, nil, 0
+		d.active = nil
+		d.cancelExpiry()
+		d.updateTray()
 		d.mu.Unlock()
 		s.close()
 		if d.ctx != nil {
@@ -175,4 +197,22 @@ func (d *Desktop) armExpiry(duration time.Duration) {
 		}
 	})
 	d.expiry = timer
+	if duration >= time.Minute {
+		d.reminder = time.AfterFunc(duration-time.Minute, func() {
+			d.mu.Lock()
+			if d.active != s || d.expiry != timer || time.Now().UnixMilli() >= d.expires {
+				d.mu.Unlock()
+				return
+			}
+			deadline, notifications := d.expires, d.notifications
+			d.reminder = nil
+			d.mu.Unlock()
+			if d.ctx != nil {
+				wr.EventsEmit(d.ctx, "expiring", deadline)
+				if notifications {
+					_ = wr.SendNotification(d.ctx, wr.NotificationOptions{Title: "AirToss · 共享即将到期", Body: "共享将在 1 分钟内停止，打开 AirToss 可延长 30 分钟。"})
+				}
+			}
+		})
+	}
 }

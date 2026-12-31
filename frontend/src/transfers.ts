@@ -99,7 +99,7 @@ export function useTransfers(tell: (msg: unknown) => void, reconnect: () => void
     if (!job.file) {
       const dir = join(job.dir, join(job.sub, job.name))
       await api('folder?' + new URLSearchParams({ dir }), {})
-      return job.name
+      return { name: job.name, duplicate: false }
     }
     return upload(job.dir, job.sub, job.file, job.id, progress)
   }
@@ -138,7 +138,7 @@ export function useTransfers(tell: (msg: unknown) => void, reconnect: () => void
         move.value.speed = (transferred - samples[0].bytes) * 1000 / Math.max(1, at - samples[0].at)
       }, 400)
       const errors: Job[] = []
-      let complete = 0, last = '', firstError = ''
+      let complete = 0, duplicates = 0, last = '', firstError = ''
       for (const [i, job] of jobs.entries()) {
         const name = 'source' in job ? job.source.split(/[\\/]/).pop() : job.name
         move.value.title = `${i + 1}/${jobs.length}　${name}`
@@ -147,7 +147,9 @@ export function useTransfers(tell: (msg: unknown) => void, reconnect: () => void
         loaded = 0
         try {
           if (readOnly.value) throw new RequestError(403, '当前为只读共享，无法上传')
-          last = await run(job)
+          const saved = await run(job)
+          last = saved.name
+          if (saved.duplicate) duplicates++
           progress(current, current, source)
           base += current
           complete++
@@ -163,10 +165,12 @@ export function useTransfers(tell: (msg: unknown) => void, reconnect: () => void
           }
         }
       }
+      const summary = `已完成 ${complete - duplicates} 项` + (duplicates ? `，跳过 ${duplicates} 个重复文件` : '')
       if (errors.length) {
         failed.value = failed.value.concat(errors)
-        notice.value = `已完成 ${complete} 项，${failed.value.length} 项待重试。${firstError}`
-      } else tell(complete === 1 ? `传输完成：${last}` : `传输完成，共 ${complete} 项`)
+        notice.value = `${summary}，${failed.value.length} 项待重试。${firstError}`
+      } else if (duplicates) tell(complete === 1 ? `已跳过重复文件：${last}` : summary)
+      else tell(complete === 1 ? `传输完成：${last}` : `传输完成，共 ${complete} 项`)
     } catch (e) {
       tell(e)
     } finally {

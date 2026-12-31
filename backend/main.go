@@ -36,12 +36,13 @@ const (
 )
 
 type Config struct {
-	Folder    string `json:"folder"`
-	PINMode   string `json:"pinMode"`
-	ReadOnly  bool   `json:"readOnly"`
-	Dark      bool   `json:"dark"`
-	Temporary bool   `json:"temporary"`
-	Minutes   int    `json:"minutes"`
+	Folder     string `json:"folder"`
+	PINMode    string `json:"pinMode"`
+	ReadOnly   bool   `json:"readOnly"`
+	UploadOnly bool   `json:"uploadOnly,omitempty"`
+	Dark       bool   `json:"dark"`
+	Temporary  bool   `json:"temporary"`
+	Minutes    int    `json:"minutes"`
 }
 type LocalState struct {
 	Snapshot
@@ -62,6 +63,8 @@ type Desktop struct {
 	log           *transferLog
 	active        *share
 	expiry        *time.Timer
+	reminder      *time.Timer
+	tray          *systemTray
 	expires       int64
 	stopWatch     func()
 	refresh       *time.Timer
@@ -195,6 +198,9 @@ func (d *Desktop) loadConfig() {
 			if cfg.Minutes < 1 || cfg.Minutes > 1440 {
 				cfg.Temporary, cfg.Minutes = false, 0
 			}
+			if cfg.UploadOnly {
+				cfg.ReadOnly = false
+			}
 			d.cfg = cfg.Config
 		}
 	}
@@ -202,7 +208,7 @@ func (d *Desktop) loadConfig() {
 func (d *Desktop) State() LocalState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	out := LocalState{Config: d.cfg, Snapshot: Snapshot{Host: d.host, Dark: d.cfg.Dark, ReadOnly: d.cfg.ReadOnly, Me: "host", Messages: []Message{}, Devices: []OnlineDevice{}}}
+	out := LocalState{Config: d.cfg, Snapshot: Snapshot{Host: d.host, Dark: d.cfg.Dark, ReadOnly: d.cfg.ReadOnly, UploadOnly: d.cfg.UploadOnly, Me: "host", Messages: []Message{}, Devices: []OnlineDevice{}}}
 	if s := d.active; s != nil {
 		out.Snapshot = s.snapshot("host")
 		out.Running = true
@@ -232,7 +238,7 @@ func (d *Desktop) Configure(cfg Config) error {
 	}
 	f.Close()
 	cfg.Dark, cfg.Temporary, cfg.Minutes = d.cfg.Dark, d.cfg.Temporary, d.cfg.Minutes
-	cfg.ReadOnly = d.cfg.ReadOnly
+	cfg.ReadOnly, cfg.UploadOnly = d.cfg.ReadOnly, d.cfg.UploadOnly
 	changed := d.cfg.Folder != cfg.Folder
 	if err := d.saveConfig(cfg); err != nil {
 		return err
@@ -279,19 +285,31 @@ func (d *Desktop) SetDark(dark bool) error {
 }
 
 func (d *Desktop) SetReadOnly(readOnly bool) error {
+	if readOnly {
+		return d.SetAccess("read")
+	}
+	return d.SetAccess("write")
+}
+
+func (d *Desktop) SetAccess(mode string) error {
+	if mode != "write" && mode != "read" && mode != "upload" {
+		return errors.New("请选择有效的共享权限")
+	}
+	readOnly, uploadOnly := mode == "read", mode == "upload"
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	cfg := d.cfg
-	if cfg.ReadOnly == readOnly {
+	if cfg.ReadOnly == readOnly && cfg.UploadOnly == uploadOnly {
 		return nil
 	}
-	cfg.ReadOnly = readOnly
+	cfg.ReadOnly, cfg.UploadOnly = readOnly, uploadOnly
 	if err := d.saveConfig(cfg); err != nil {
 		return err
 	}
 	if s := d.active; s != nil {
 		s.mu.Lock()
 		s.setReadOnly(readOnly)
+		s.setUploadOnly(uploadOnly)
 		s.mu.Unlock()
 		s.broadcast("state", "all")
 	}
@@ -326,6 +344,7 @@ func (d *Desktop) Start() error {
 		return errors.New(issue)
 	}
 	d.active = s
+	d.updateTray()
 	d.resetExpiry()
 	go s.watchNetwork()
 	return nil
@@ -334,6 +353,7 @@ func (d *Desktop) Stop() {
 	d.mu.Lock()
 	s := d.active
 	d.active = nil
+	d.updateTray()
 	d.resetExpiry()
 	d.mu.Unlock()
 	if s != nil {
@@ -374,55 +394,58 @@ func (d *Desktop) Open(rel, name string) error {
 	return exec.Command("explorer.exe", "/select,", filepath.Join(dir, name)).Start()
 }
 
-func (d *Desktop) Import(rel, source string) (stored string, err error) {
+func (d *Desktop) Import(rel, source string) (stored savedFile, err error) {
 	base := d.folder()
 	if !filepath.IsAbs(source) {
-		return "", errors.New("请选择本机文件")
+		return savedFile{}, errors.New("请选择本机文件")
 	}
 	name := filepath.Base(source)
 	info, err := os.Lstat(source)
 	if err != nil || !validName(name) || info.Mode()&os.ModeSymlink != 0 {
-		return "", errors.New("无法打开文件或目录")
+		return savedFile{}, errors.New("无法打开文件或目录")
 	}
 	if info.IsDir() {
 		if rel != "" {
 			rel += "/"
 		}
 		if err := createFolder(base, rel+name); err != nil {
-			return "", err
+			return savedFile{}, err
 		}
 		d.queueFiles()
-		return name, nil
-	}
-	if strings.EqualFold(filepath.Clean(source), filepath.Join(base, filepath.FromSlash(rel), name)) {
-		return name, nil
+		return savedFile{Name: name}, nil
 	}
 	defer func() { d.log.saved("导入", "本机", name, stored, info.Size(), err) }()
+	if strings.EqualFold(filepath.Clean(source), filepath.Join(base, filepath.FromSlash(rel), name)) {
+		return savedFile{Name: name, Duplicate: true}, nil
+	}
 	f, err := os.Open(source)
 	if err != nil {
-		return "", errors.New("无法打开文件")
+		return savedFile{}, errors.New("无法打开文件")
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
-		return "", errors.New("不支持此文件类型")
+		return savedFile{}, errors.New("不支持此文件类型")
 	}
 	if rel != "" {
 		if err := createFolder(base, rel); err != nil {
-			return "", err
+			return savedFile{}, err
 		}
 	}
 	stored, err = save(d.ctx, base, rel, name, f, st.Size(), localTimes(st), saveOptions{report: func(done int64) {
-		wr.EventsEmit(d.ctx, "progress", done, st.Size(), source)
+		if d.ctx != nil {
+			wr.EventsEmit(d.ctx, "progress", done, st.Size(), source)
+		}
 	}})
-	if err == nil {
+	if err == nil && !stored.Duplicate {
 		d.queueFiles()
 	}
 	return stored, err
 }
 func appOptions(d *Desktop) *options.App {
 	const minWidth, minHeight = 820, 590
-	var tray systemTray
+	tray := &systemTray{}
+	d.tray = tray
 	return &options.App{
 		Title: appName, Frameless: true,
 		Windows: &winopts.Options{WindowClassName: instanceID + ".Main"},

@@ -15,6 +15,23 @@ import (
 //go:embed resources/airtoss.ico
 var trayIcon []byte
 
+//go:embed resources/airtoss-idle.ico
+var idleIcon []byte
+
+// Called with d.mu held so an old event cannot override a newer state.
+func (d *Desktop) updateTray() {
+	if d.tray == nil || !d.tray.ready.Load() {
+		return
+	}
+	if d.active != nil {
+		systray.SetIcon(trayIcon)
+		systray.SetTooltip("AirToss · 正在共享")
+	} else {
+		systray.SetIcon(idleIcon)
+		systray.SetTooltip("AirToss · 未开启共享")
+	}
+}
+
 // Explorer grants the new process permission to take focus. Pass it to the
 // existing window before Wails notifies that instance and exits this process.
 // WindowShow then restores the window and focuses WebView2 on its UI thread.
@@ -77,8 +94,6 @@ func (t *systemTray) run(ctx context.Context, d *Desktop) {
 		}
 	}
 	systray.Run(func() {
-		systray.SetIcon(trayIcon)
-		systray.SetTooltip(appName)
 		start = systray.AddMenuItem("开启共享", "")
 		start.Click(func() {
 			report(d.Start())
@@ -92,7 +107,10 @@ func (t *systemTray) run(ctx context.Context, d *Desktop) {
 		systray.AddMenuItem("打开共享目录", "").Click(func() { report(d.Open("", "")) })
 		systray.AddSeparator()
 		systray.AddMenuItem("彻底退出", "").Click(systray.Quit)
+		d.mu.Lock()
 		t.ready.Store(true)
+		d.updateTray()
+		d.mu.Unlock()
 	}, func() {
 		// Remove the icon first, then allow Wails to shut down the active share.
 		if t.ready.Swap(false) {

@@ -25,21 +25,21 @@ func TestSavedTimes(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
 	check := func(name string, data []byte, source fileTimes, created, modified time.Time) {
 		t.Helper()
+		dir := t.TempDir()
 		stored, err := save(t.Context(), dir, "", name, bytes.NewReader(data), int64(len(data)), source, saveOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		p := filepath.Join(dir, stored)
+		p := filepath.Join(dir, stored.Name)
 		st, err := os.Stat(p)
 		if err != nil {
 			t.Fatal(err)
 		}
 		actual := localTimes(st)
 		if !actual.created.Equal(created) || !actual.modified.Equal(modified) {
-			t.Errorf("%s: created %v, modified %v; expected %v, %v", stored, actual.created, actual.modified, created, modified)
+			t.Errorf("%s: created %v, modified %v; expected %v, %v", stored.Name, actual.created, actual.modified, created, modified)
 		}
 		if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, data) {
 			t.Fatalf("file changed: %v", err)
