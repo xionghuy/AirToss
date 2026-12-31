@@ -15,6 +15,31 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+func TestSharingPreferencesOnLaunch(t *testing.T) {
+	home, appdata, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	open := func() *Desktop {
+		d := &Desktop{}
+		d.initStorage(home, appdata, dir)
+		return d
+	}
+	d := open()
+	if cfg := d.State().Config; cfg.Temporary || cfg.ReadOnly || cfg.PINMode != pinRandom {
+		t.Fatalf("unexpected first launch defaults: %+v", cfg)
+	}
+	if err := d.SetTemporary(true, 60); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetReadOnly(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Configure(Config{Folder: d.folder(), PINMode: pinNone}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := open().State().Config; !cfg.Temporary || cfg.Minutes != 60 || !cfg.ReadOnly || cfg.PINMode != pinNone {
+		t.Fatalf("saved sharing preferences were not restored: %+v", cfg)
+	}
+}
+
 func TestPortableStorage(t *testing.T) {
 	home, appdata, dir := t.TempDir(), t.TempDir(), t.TempDir()
 	old := filepath.Join(home, "Documents", appName)
@@ -23,7 +48,7 @@ func TestPortableStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	open := func(dir string) *Desktop {
-		d := &Desktop{cfg: Config{PINMode: pinNone}}
+		d := &Desktop{}
 		d.initStorage(home, appdata, dir)
 		return d
 	}
@@ -62,18 +87,31 @@ func TestPortableStorage(t *testing.T) {
 	}
 }
 
-func TestStartupPreferences(t *testing.T) {
-	// Exercise Windows registry serialization outside the real Run key.
+func TestRemoveLegacyLoginEntry(t *testing.T) {
+	// Use a private test key, never the user's actual login entries.
 	key := `Software\AirTossTest-` + rand.Text()
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, key, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { registry.DeleteKey(registry.CURRENT_USER, key) })
-	exe := filepath.Join(t.TempDir(), "测试 目录", "AirToss-1.12.exe")
-	for _, want := range []StartupOptions{{Enabled: true}, {true, true, true}, {true, true, false}, {true, false, true}, {}} {
-		if err := writeStartup(key, exe, want); err != nil {
+	defer k.Close()
+	dir := filepath.Join(t.TempDir(), "测试 目录")
+	legacy := `"` + filepath.Join(dir, "AirToss-1.12.exe") + `"`
+	for command, remove := range map[string]bool{
+		legacy + " --startup --share":                                       true,
+		`"` + filepath.Join(dir, "AirToss-1.11.exe") + `" --startup --tray`: true,
+		legacy:                        false,
+		legacy + " --startup --other": false,
+		`"` + filepath.Join(t.TempDir(), "AirToss-1.12.exe") + `" --startup`: false,
+	} {
+		if err := k.SetStringValue(appName, command); err != nil {
 			t.Fatal(err)
 		}
-		path, got, err := readStartup(key)
-		if err != nil || got != want || (want.Enabled && path != exe) || (!want.Enabled && path != "") {
-			t.Fatalf("expected %+v, got %s %+v %v", want, path, got, err)
+		removeLegacyLoginEntry(key, dir)
+		got, _, err := k.GetStringValue(appName)
+		if (remove && err != registry.ErrNotExist) || (!remove && (err != nil || got != command)) {
+			t.Fatalf("unexpected login command after upgrading %q: %q (%v)", command, got, err)
 		}
 	}
 }

@@ -6,9 +6,9 @@ import type { Config } from './api'
 const props = defineProps<{ config: Config; expires?: number; busy: boolean }>()
 const emit = defineEmits<{ change: [minutes: number] }>()
 const durations = [
+  { id: '0', name: '不限时' },
   { id: '30', name: '30 分钟' },
   { id: '60', name: '60 分钟' },
-  { id: '0', name: '不限时' },
 ] as const
 const selected = computed(() => props.config.temporary ? String(props.config.minutes) : '0')
 const now = ref(Date.now())

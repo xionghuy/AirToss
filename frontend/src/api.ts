@@ -8,7 +8,6 @@ export type Config = {
 export type ImportItem = { source: string; dir: string; folder: boolean; size: number; error?: string }
 export type Entry = { name: string; dir: boolean; size: number; time: number; image: boolean }
 type Device = { id: string; name: string; ip: string }
-export type Startup = { enabled: boolean; tray: boolean; share: boolean }
 export type TransferHistory = {
   items: { kind: string; name: string; bytes: number; time: number; peer: string; result: string }[]
   unsaved: boolean
@@ -26,15 +25,11 @@ export type State = {
   networkIssue?: string
   code?: string
   expires?: number
-  portable?: boolean
-  storage?: string
 }
 type Native = {
   State(): Promise<State>
   Start(): Promise<void>
   Stop(): Promise<void>
-  Startup(): Promise<Startup>
-  SetStartup(options: Startup): Promise<void>
   History(): Promise<TransferHistory>
   ClearHistory(): Promise<void>
   Disconnect(id: string): Promise<void>

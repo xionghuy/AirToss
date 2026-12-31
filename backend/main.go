@@ -49,8 +49,6 @@ type LocalState struct {
 	NetworkIssue string        `json:"networkIssue"`
 	Code         string        `json:"code"`
 	Expires      int64         `json:"expires"`
-	Portable     bool          `json:"portable"`
-	Storage      string        `json:"storage"`
 }
 type Desktop struct {
 	ctx           context.Context
@@ -59,7 +57,6 @@ type Desktop struct {
 	cfg           Config
 	cfgFile       string
 	portable      bool
-	exe           string
 	log           *transferLog
 	active        *share
 	expiry        *time.Timer
@@ -76,20 +73,47 @@ func newDesktop() *Desktop {
 	appdata, _ := os.UserConfigDir()
 	host, _ := os.Hostname()
 	exe, _ := os.Executable()
-	d := &Desktop{host: host, exe: exe, cfg: Config{PINMode: pinNone}}
+	d := &Desktop{host: host}
 	if key, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.QUERY_VALUE); err == nil {
 		light, _, err := key.GetIntegerValue("AppsUseLightTheme")
 		key.Close()
 		d.cfg.Dark = err == nil && light == 0
 	}
-	d.initStorage(home, appdata, filepath.Dir(exe))
+	dir := filepath.Dir(exe)
+	removeLegacyLoginEntry(`Software\Microsoft\Windows\CurrentVersion\Run`, dir)
+	d.initStorage(home, appdata, dir)
 	d.log = openTransferLog(filepath.Dir(d.cfgFile), func() { wr.EventsEmit(d.ctx, "history") })
 	return d
 }
 
+// Remove only the login command created by a previous release in this folder.
+func removeLegacyLoginEntry(key, dir string) {
+	if !filepath.IsAbs(dir) {
+		return
+	}
+	k, err := registry.OpenKey(registry.CURRENT_USER, key, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	value, _, err := k.GetStringValue(appName)
+	if err != nil {
+		return
+	}
+	for _, name := range []string{"AirToss-1.11.exe", "AirToss-1.12.exe"} {
+		command := `"` + filepath.Join(dir, name) + `" --startup`
+		for _, suffix := range []string{"", " --tray", " --share", " --tray --share"} {
+			if strings.EqualFold(value, command+suffix) {
+				_ = k.DeleteValue(appName)
+				return
+			}
+		}
+	}
+}
+
 func (d *Desktop) initStorage(home, appdata, dir string) {
 	old := filepath.Join(home, "Documents", appName)
-	d.cfg.Folder = old
+	d.cfg = Config{Folder: old, PINMode: pinRandom, Dark: d.cfg.Dark}
 	d.cfgFile = filepath.Join(appdata, appName, "settings.json")
 	local := filepath.Join(dir, ".airtoss-settings.json")
 	folder := filepath.Join(dir, "共享文件")
@@ -171,7 +195,7 @@ func (d *Desktop) loadConfig() {
 func (d *Desktop) State() LocalState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	out := LocalState{Config: d.cfg, Portable: d.portable, Storage: filepath.Dir(d.cfgFile), Snapshot: Snapshot{Host: d.host, Dark: d.cfg.Dark, ReadOnly: d.cfg.ReadOnly, Me: "host", Messages: []Message{}, Devices: []OnlineDevice{}}}
+	out := LocalState{Config: d.cfg, Snapshot: Snapshot{Host: d.host, Dark: d.cfg.Dark, ReadOnly: d.cfg.ReadOnly, Me: "host", Messages: []Message{}, Devices: []OnlineDevice{}}}
 	if s := d.active; s != nil {
 		out.Snapshot = s.snapshot("host")
 		out.Running = true
@@ -267,9 +291,7 @@ func (d *Desktop) SetReadOnly(readOnly bool) error {
 	return nil
 }
 
-func (d *Desktop) Start() error { return d.start(false) }
-
-func (d *Desktop) start(waitForNetwork bool) error {
+func (d *Desktop) Start() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.active != nil {
@@ -277,7 +299,7 @@ func (d *Desktop) start(waitForNetwork bool) error {
 	}
 	cfg := d.cfg
 	addrs, err := lanAddresses()
-	if !waitForNetwork && (err != nil || len(addrs) == 0) {
+	if err != nil || len(addrs) == 0 {
 		return errors.New("未找到局域网地址，请连接 Wi-Fi 或插入网线后重试")
 	}
 	if root, err := os.OpenRoot(cfg.Folder); err != nil {
@@ -292,7 +314,7 @@ func (d *Desktop) start(waitForNetwork bool) error {
 	s.uploaded = d.receivedFile
 	s.log = d.log
 	s.updateAddresses(addrs)
-	if active, issue := s.networkState(); len(active) == 0 && !waitForNetwork {
+	if active, issue := s.networkState(); len(active) == 0 {
 		s.close()
 		return errors.New(issue)
 	}
@@ -394,10 +416,8 @@ func (d *Desktop) Import(rel, source string) (stored string, err error) {
 func appOptions(d *Desktop) *options.App {
 	const minWidth, minHeight = 820, 590
 	var tray systemTray
-	launch := d.launchOptions()
 	return &options.App{
-		StartHidden: launch.Tray,
-		Title:       appName, Frameless: true,
+		Title: appName, Frameless: true,
 		Width: minWidth, Height: minHeight,
 		MinWidth: minWidth, MinHeight: minHeight,
 		BackgroundColour: options.NewRGB(255, 255, 255),
@@ -408,16 +428,6 @@ func appOptions(d *Desktop) *options.App {
 			d.watchFolder()
 			d.mu.Unlock()
 			go tray.run(ctx, d)
-			if launch.Share {
-				if err := d.start(true); err != nil {
-					wr.WindowShow(ctx)
-				}
-			}
-		},
-		OnDomReady: func(ctx context.Context) {
-			if launch.Tray && !tray.ready.Load() {
-				wr.WindowShow(ctx)
-			}
 		},
 		OnBeforeClose: tray.hideOnClose,
 		OnShutdown: func(ctx context.Context) {

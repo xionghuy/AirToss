@@ -3,7 +3,6 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ChoicePicker from './ChoicePicker.vue'
 import PhotoViewer from './PhotoViewer.vue'
 import ShareTimer from './ShareTimer.vue'
-import DesktopSettings from './DesktopSettings.vue'
 import TransferHistory from './TransferHistory.vue'
 import { version } from '../package.json'
 import { clipboardImages, useTransfers } from './transfers'
@@ -766,7 +765,6 @@ onMounted(async () => {
     <header class="between" @dblclick.self="desktop && runtime.WindowToggleMaximise()">
       <div class="brand"><img src="/logo.svg" alt="" />AirToss<small>v{{ displayVersion }}</small></div>
       <div v-if="desktop" class="row tools">
-        <DesktopSettings :state="state" :disabled="waiting || busy" @tell="tell" />
         <button :title="themeLabel" :aria-label="themeLabel" :disabled="waiting || busy" @click="toggleTheme">
           <Sun v-if="state.dark" /><Moon v-else />
         </button>

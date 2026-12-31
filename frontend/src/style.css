@@ -170,7 +170,6 @@ header {
   margin-top: 5px;
 }
 .tools {
-  position: relative;
   gap: 12px;
   color: var(--muted);
 }
@@ -312,7 +311,7 @@ header {
   min-height: 30px;
   font-size: 15px;
 }
-.panel button:not(.setting) {
+.panel button {
   height: 28px;
   min-width: 26px;
   font-size: 13px;
@@ -336,7 +335,7 @@ header {
 .panelItem {
   padding: 10px 4px 10px 0;
 }
-.panelItem + .panelItem, .storage {
+.panelItem + .panelItem {
   border-top: 1px solid var(--border);
 }
 .panelItem > svg, .panel button.clear {
@@ -358,38 +357,6 @@ header {
   color: var(--muted);
   padding: 32px;
   text-align: center;
-}
-.setting {
-  height: 40px;
-  width: 100%;
-}
-.setting span {
-  width: 32px;
-  padding: 3px;
-  border-radius: 12px;
-  background: #99abc1;
-}
-.setting span:before {
-  display: block;
-  content: '';
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: white;
-  transition: transform .15s;
-}
-.setting[aria-checked=true] span {
-  background: var(--blue);
-}
-.setting[aria-checked=true] span:before {
-  transform: translateX(12px);
-}
-.storage {
-  padding-top: 12px;
-  margin-top: 8px;
-}
-.storage small:last-child {
-  user-select: text;
 }
 .scanCard {
   display: flex;
