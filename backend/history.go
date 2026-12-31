@@ -77,6 +77,9 @@ func (l *transferLog) saved(kind, peer, name string, stored savedFile, size int6
 	result := "已保存"
 	if err != nil {
 		result = "失败"
+		if errors.Is(err, errCancelled) {
+			result = "已取消"
+		}
 	} else {
 		name = stored.Name
 		if stored.Duplicate {

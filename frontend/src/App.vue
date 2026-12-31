@@ -117,7 +117,8 @@ async function disconnect(id: string) {
 const guestReadOnly = computed(() => !desktop && state.value.readOnly)
 const guestUploadOnly = computed(() => !desktop && !!state.value.uploadOnly)
 const accessMode = computed(() => state.value.uploadOnly ? 'upload' : state.value.readOnly ? 'read' : 'write')
-const canAdd = computed(() => !!desktop || (online.value && !guestReadOnly.value))
+const draining = computed(() => !desktop && !!state.value.draining)
+const canAdd = computed(() => !!desktop || (online.value && !guestReadOnly.value && !draining.value))
 const selectedURL = ref('')
 const addresses = computed(() => state.value.addresses ?? [])
 const endpoint = computed(() => addresses.value.find(a => a.url === selectedURL.value) ?? addresses.value[0])
@@ -202,7 +203,17 @@ watch(endpoint, (next, previous) => {
 })
 const toast = ref(''),
   fallback = ref('')
-const { move, eta, progress, notice, dismiss, transfer } = useTransfers(tell, () => void connect(), guestReadOnly, markNew)
+const { move, eta, progress, notice, dismiss, transfer, space, clearSpace, result, confirming, cancelling, cancelTransfer } =
+  useTransfers(tell, () => void connect(), guestReadOnly, markNew, draining, guestUploadOnly)
+watch(draining, value => {
+  if (value) {
+    cancelBatch()
+    pendingDownload.value = undefined
+    downloadDialog.value?.close()
+    photo.value = undefined
+    clearSpace()
+  } else if (!desktop && online.value) refreshFiles()
+})
 const batch = ref(false), checked = ref<string[]>([]), packing = ref(false)
 const selectedNames = computed(() => new Set(checked.value))
 const selectedBytes = computed(() => files.value.reduce((sum, f) =>
@@ -371,7 +382,7 @@ watch(guestUploadOnly, hidden => {
   dismiss()
 }, { flush: 'sync' })
 async function loadFiles(path = dir.value) {
-  if (guestUploadOnly.value) return
+  if (guestUploadOnly.value || draining.value) return
   const id = ++request
   loading.value = true
   try {
@@ -421,7 +432,7 @@ watch([files, dir, online, locked], ([items, path, connected, needsPin], [, prev
   )) downloadDialog.value?.close()
 })
 function refreshFiles() {
-  if (guestUploadOnly.value) return
+  if (guestUploadOnly.value || draining.value) return
   filesPending = loading.value || !!move.value.title || (!desktop && document.hidden)
   if (!filesPending) void loadFiles()
 }
@@ -437,12 +448,12 @@ function toggleFile(name: string) {
   else checked.value.push(name)
 }
 async function downloadArchive(folder?: string) {
-  if ((!folder && !checked.value.length) || packing.value) return
+  if (draining.value || (!folder && !checked.value.length) || packing.value) return
   packing.value = true
   try {
     const names = folder ? undefined : [...checked.value]
     const id = await api<string>('archive', { dir: dir.value, names, folder })
-    if (guestUploadOnly.value) return
+    if (guestUploadOnly.value || draining.value) return
     const link = document.createElement('a')
     link.href = '/api/archive?' + new URLSearchParams({ id })
     link.download = folder ? `${folder}.zip` : 'AirToss.zip'
@@ -695,10 +706,11 @@ watch(() => state.value.expires, end => {
   expiring.value = end && end > Date.now() && end - Date.now() <= 60000 ? end : 0
 })
 async function extendSharing() {
-  if (!desktop || busy.value || !expiring.value) return
+  const deadline = state.value.draining ? state.value.expires : expiring.value
+  if (!desktop || busy.value || !deadline) return
   busy.value = true
   try {
-    await desktop.ExtendSharing(expiring.value)
+    await desktop.ExtendSharing(deadline)
     await sync()
     tell('本次共享已延长 30 分钟')
   } catch (e) {
@@ -758,6 +770,7 @@ async function changeFolder() {
     dir.value = ''
     pendingFolder.value = ''
     target.value = 'all'
+    clearSpace()
     if (restart) await desktop.Start()
     tell('共享目录已更换')
   } catch (e) {
@@ -1012,7 +1025,7 @@ onMounted(async () => {
         <div class="details">
           <div class="row serviceStatus">
             <b class="status" :class="{ on: !!endpoint }">{{
-              running ? endpoint ? '共享已开启' : '等待网络' : '尚未开启共享'
+              state.draining ? '共享已到期' : running ? endpoint ? '共享已开启' : '等待网络' : '尚未开启共享'
             }}</b><i />
             <div v-if="endpoint" class="connected">
               <button class="row" title="管理在线设备" :aria-expanded="devicesOpen" :disabled="!state.devices.length"
@@ -1046,7 +1059,7 @@ onMounted(async () => {
             <span v-else class="clip" :title="state.networkIssue">{{
               state.networkIssue || '开启后，局域网设备可访问共享目录'
             }}</span>
-            <TransferHistory v-if="running" @tell="tell" />
+            <TransferHistory v-if="running" :draining="state.draining" @extend="extendSharing" @tell="tell" />
             <ChoicePicker
               v-if="addresses.length > 1"
               class="networkPicker"
@@ -1159,17 +1172,18 @@ onMounted(async () => {
           <div v-else class="between guestActions">
             <h2>共享文件</h2>
             <button class="primary mobileUpload" :class="{ readOnly: guestReadOnly }" :disabled="!canAdd || !!move.title" @click="choose">
-              <template v-if="guestReadOnly"><LockKeyhole :size="17" />上传文件（只读）</template>
+              <template v-if="draining">共享已到期</template>
+              <template v-else-if="guestReadOnly"><LockKeyhole :size="17" />上传文件（只读）</template>
               <template v-else-if="move.title"><LoaderCircle class="spin" />正在上传</template>
               <template v-else><Upload :size="19" />上传文件</template>
             </button>
-            <button v-if="!guestUploadOnly" class="selectFiles" :disabled="!downloadable.length || !!move.title" @click="batch = true">
+            <button v-if="!guestUploadOnly && !draining" class="selectFiles" :disabled="!downloadable.length || !!move.title" @click="batch = true">
               <ListChecks :size="18" />批量下载
             </button>
           </div>
           <small v-if="batch" class="batchSummary" role="status">已选 {{ checked.length }} 项，共 {{ size(selectedBytes) }}</small>
           <button
-            v-if="!batch"
+            v-if="!batch && !draining && !space && !move.title"
             class="drop"
             :class="{ over: dragging, readOnly: guestReadOnly }"
             :disabled="!!move.title || !canAdd"
@@ -1187,10 +1201,20 @@ onMounted(async () => {
               >
             </template>
           </button>
+          <div v-if="draining" class="spaceWarning" role="status">共享时间已到，当前文件传完后将断开连接。暂不接受新任务。</div>
+          <section v-if="space && !move.title" class="spaceWarning" role="alert">
+            <div class="between"><b>电脑磁盘空间不足</b><button aria-label="取消本次上传" @click="clearSpace"><X :size="17" /></button></div>
+            <div>还需写入 {{ size(space.need) }}，可用 {{ size(space.free) }}，还差 {{ size(space.need - space.free) }}。</div>
+            <div class="row spaceActions">
+              <button :disabled="!canAdd" @click="transfer(dir)">重新检查并上传</button>
+              <button :disabled="!canAdd" @click="clearSpace(); choose()">重选文件</button>
+            </div>
+          </section>
           <div v-if="move.title" class="transfer">
             <div class="between">
               <span class="clip">{{ move.title }}</span>
               <strong v-if="move.total">{{ Math.floor(100 * move.done / move.total) }}%</strong>
+              <button class="cancelTransfer" :disabled="cancelling" @click="confirming = true">{{ cancelling ? '取消中…' : desktop ? '取消导入' : '取消上传' }}</button>
             </div>
             <progress aria-label="整批传输进度" :value="move.done" :max="move.total || 1"></progress>
             <div v-if="move.total" class="between">
@@ -1198,12 +1222,23 @@ onMounted(async () => {
               <small>{{ size(move.speed) }}/s · {{ eta }}</small>
             </div>
           </div>
-          <div v-if="notice" class="notice row" role="alert">
+          <div v-if="result && !move.title && !space" class="batchResult" role="status">
+            <div class="between">
+              <b>{{ result.cancelled ? '已取消传输，已保存的文件会保留' : '本批传输结束' }}</b>
+              <button v-if="!notice" aria-label="关闭传输结果" @click="dismiss"><X :size="16" /></button>
+            </div>
+            <div class="resultCounts">
+              <span>{{ result.hidden || guestUploadOnly ? '已接收' : '已保存' }} <b>{{ result.saved + (result.hidden || guestUploadOnly ? result.duplicates : 0) }}</b></span>
+              <span v-if="!result.hidden && !guestUploadOnly">跳过重复 <b>{{ result.duplicates }}</b></span>
+              <span :class="{ warn: result.errors }">失败 <b>{{ result.errors }}</b></span>
+            </div>
+          </div>
+          <div v-if="notice && !space && !move.title" class="notice row" role="alert">
             <span :title="notice">{{ notice }}</span>
             <button :disabled="!!move.title || !canAdd" @click="transfer(dir)">重试失败项</button>
             <button aria-label="清除失败记录" :disabled="!!move.title" @click="dismiss"><X :size="16" /></button>
           </div>
-          <div v-if="!guestUploadOnly && (!desktop || dir)" class="path" :class="{ root: !dir }">
+          <div v-if="!draining && !guestUploadOnly && (!desktop || dir)" class="path" :class="{ root: !dir }">
             <button v-if="dir" title="上一级" @click="loadFiles(dir.split('/').slice(0, -1).join('/'))">
               <ArrowUp />上一级
             </button>
@@ -1218,7 +1253,8 @@ onMounted(async () => {
               <RefreshCw :size="17" :class="{ spin: loading }" />
             </button>
           </div>
-          <div v-if="guestUploadOnly" class="empty inbox">
+          <div v-if="draining" class="grow"></div>
+          <div v-else-if="guestUploadOnly" class="empty inbox">
             <Upload />
             <strong>仅上传</strong>
             <small>文件将发送到电脑，共享目录不可见。</small>
@@ -1432,10 +1468,17 @@ onMounted(async () => {
         /><button class="primary" @click="fallback = ''">关闭</button>
       </div>
     </div>
-    <div v-if="desktop && expiring && expiring === state.expires" class="toast expiryNotice row" role="alert">
-      <span>共享将在 1 分钟内停止</span>
+    <div v-if="confirming && move.title" class="confirmTransfer" @click.self="confirming = false" @keydown.esc="confirming = false">
+      <section role="alertdialog" aria-labelledby="cancelTitle">
+        <h2 id="cancelTitle">取消这次{{ desktop ? '导入' : '上传' }}？</h2>
+        <p>已保存的文件会保留。未传完的部分将被清除，排队中的任务也会取消。</p>
+        <div class="between"><button class="outline" @click="cancelTransfer">确认取消</button><button class="primary" @click="confirming = false">继续{{ desktop ? '导入' : '上传' }}</button></div>
+      </section>
+    </div>
+    <div v-if="desktop && (state.draining || (expiring && expiring === state.expires))" class="toast expiryNotice row" role="alert">
+      <span>{{ state.draining ? '共享已到期，当前传输完成后自动停止' : '共享将在 1 分钟内到期' }}</span>
       <button :disabled="busy" @click="extendSharing">延长 30 分钟</button>
-      <button aria-label="关闭到期提醒" @click="expiring = 0"><X :size="16" /></button>
+      <button v-if="!state.draining" aria-label="关闭到期提醒" @click="expiring = 0"><X :size="16" /></button>
     </div>
     <FileMenu v-if="desktop" ref="fileMenu" @tell="tell" @copy="copy" @changed="refreshFiles" />
     <div v-if="toast" role="status" class="toast" :class="{ locateToast: locateTarget }">

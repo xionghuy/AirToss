@@ -64,14 +64,15 @@ func replyOffset(w http.ResponseWriter, n int64) {
 }
 
 // Only one writer can own a transfer at a time. Probes never create files.
-func (s *share) claimUpload(w http.ResponseWriter, key uploadKey, spec uploadSpec, access *writeAccess) (*partialUpload, bool) {
+func (s *share) claimUpload(w http.ResponseWriter, key uploadKey, spec uploadSpec, access *writeAccess, visitor *session) (*partialUpload, *activity) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.writes != access {
 		http.Error(w, errReadOnly.Error(), 403)
-		return nil, false
+		return nil, nil
 	}
 	var part *partialUpload
+	var task *activity
 	var offset int64
 	if old := s.uploads[key]; old != nil {
 		if old.Name != "" {
@@ -80,22 +81,27 @@ func (s *share) claimUpload(w http.ResponseWriter, key uploadKey, spec uploadSpe
 			} else {
 				replySaved(w, old.savedFile)
 			}
-			return nil, false
+			return nil, nil
 		}
 		part = old.pending
+		task = old.task
 		if part == nil {
 			http.Error(w, "文件仍在传输，请稍后重试", 409)
-			return nil, false
+			return nil, nil
 		}
 		if !spec.chunked || part.info != spec.info {
 			http.Error(w, "文件或目标目录已变化，请重新选择", 400)
-			return nil, false
+			return nil, nil
 		}
 		offset = part.stage.written
 	}
+	if s.closed || (s.draining && !s.tasks[task]) {
+		expiredRequest(w)
+		return nil, nil
+	}
 	if spec.probe || spec.offset != offset {
 		replyOffset(w, offset)
-		return nil, false
+		return nil, nil
 	}
 	if part != nil {
 		part.expiry.Stop()
@@ -109,18 +115,25 @@ func (s *share) claimUpload(w http.ResponseWriter, key uploadKey, spec uploadSpe
 		}
 		if at.IsZero() {
 			http.Error(w, "传输任务过多", 429)
-			return nil, false
+			return nil, nil
 		}
 		delete(s.uploads, oldest)
 	}
-	s.uploads[key] = &uploadResult{}
-	return part, true
+	if task == nil || !s.tasks[task] {
+		task = newActivity(visitor.ctx, "上传", visitor.Name, spec.info.name, spec.info.size, offset)
+		s.tasks[task] = true
+	} else if task.idle != nil {
+		task.idle.Stop()
+		task.idle = nil
+	}
+	s.uploads[key] = &uploadResult{task: task}
+	return part, task
 }
 
-func (part *partialUpload) receive(r *http.Request, visitor *session, access *writeAccess) (savedFile, error) {
+func (part *partialUpload) receive(r *http.Request, task *activity, access *writeAccess) (savedFile, error) {
 	stage := part.stage
 	buf := make([]byte, 256*1024)
-	err := stage.appendBody(r.Context(), r.Body, r.ContentLength, buf, saveOptions{access: access})
+	err := stage.appendBody(r.Context(), r.Body, r.ContentLength, buf, saveOptions{access: access, report: func(n int64) { task.update(stage.written+n, part.info.size) }})
 	if err != nil {
 		if errors.Is(err, errInterrupted) || r.Context().Err() != nil {
 			// A short request is not a checkpoint. Roll back to the last fully
@@ -139,7 +152,7 @@ func (part *partialUpload) receive(r *http.Request, visitor *session, access *wr
 	}
 	// After the last full body, losing the HTTP connection must not discard the
 	// entire file during duplicate detection. Disconnect and revocation still apply.
-	return stage.publish(visitor.ctx, buf, uploadTimes(part.info.modified), access)
+	return stage.publish(task.ctx, buf, uploadTimes(part.info.modified), access)
 }
 
 // A parked stage owns one file and directory handle. Bound their lifetime and
@@ -147,7 +160,7 @@ func (part *partialUpload) receive(r *http.Request, visitor *session, access *wr
 func (s *share) parkUpload(key uploadKey, part *partialUpload, visitor *session, access *writeAccess) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.writes != access || visitor.ctx.Err() != nil {
+	if s.writes != access || visitor.ctx.Err() != nil || s.uploads[key].cancelled {
 		return false
 	}
 	paused := 0
@@ -165,7 +178,10 @@ func (s *share) parkUpload(key uploadKey, part *partialUpload, visitor *session,
 	if paused >= maxPaused {
 		s.discardPaused(oldest)
 	}
-	entry := &uploadResult{pending: part, at: time.Now()}
+	task := s.uploads[key].task
+	task.update(part.stage.written, part.info.size)
+	s.restTask(task)
+	entry := &uploadResult{pending: part, at: time.Now(), task: task}
 	s.uploads[key] = entry
 	part.expiry = time.AfterFunc(resumeLifetime, func() {
 		s.mu.Lock()
@@ -179,6 +195,7 @@ func (s *share) parkUpload(key uploadKey, part *partialUpload, visitor *session,
 
 // Caller holds s.mu. A mode switch, disconnect or stop invalidates old stages.
 func (s *share) discardPaused(key uploadKey) {
+	s.finishLocked(s.uploads[key].task)
 	part := s.uploads[key].pending
 	delete(s.uploads, key)
 	part.expiry.Stop()

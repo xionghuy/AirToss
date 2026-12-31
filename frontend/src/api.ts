@@ -13,7 +13,14 @@ export type TransferHistory = {
   items: { dir?: string; fileID?: string; kind: string; name: string; bytes: number; total?: number; time: number; peer: string; result: string }[]
   unsaved: boolean
 }
+export type Space = { need: number; free: number; volume?: string; total?: number; peer?: string }
+export type ActivityState = {
+  tasks: { name: string; peer: string; kind: string; bytes: number; total: number; speed: number }[]
+  space?: Space
+  awake: boolean
+}
 export type State = {
+  draining?: boolean
   me: string
   dark: boolean
   readOnly: boolean
@@ -35,6 +42,10 @@ type Native = {
   State(): Promise<State>
   Start(): Promise<void>
   Stop(): Promise<void>
+  Activity(): Promise<ActivityState>
+  CheckSpace(bytes: number): Promise<Space | null>
+  ImportJob(dir: string, path: string, id: string): Promise<SavedFile>
+  CancelImport(id: string): Promise<void>
   History(): Promise<TransferHistory>
   ClearHistory(): Promise<void>
   Disconnect(id: string): Promise<void>
@@ -102,9 +113,13 @@ export type UploadProgress = (done: number, total: number, checkpoint?: boolean)
 // A number is the host's confirmed offset. A saved result (including a replay
 // after a lost final response) is the only signal that the file was published.
 function sendBody(query: URLSearchParams, file: File, id: string, progress: UploadProgress,
-  phase: '' | 'part' | 'probe', offset: number) {
+  phase: '' | 'part' | 'probe', offset: number, signal: AbortSignal) {
   return new Promise<SavedFile | number>((resolve, reject) => {
+    if (signal.aborted) return reject(Error('已取消上传'))
     const xhr = new XMLHttpRequest()
+    const abort = () => xhr.abort()
+    signal.addEventListener('abort', abort, { once: true })
+    xhr.onloadend = () => signal.removeEventListener('abort', abort)
     if (phase) query.set('phase', phase)
     xhr.open('POST', (desktop ? '/api/paste?' : '/api/upload?') + query)
     xhr.setRequestHeader('X-AirToss', '1')
@@ -142,14 +157,14 @@ function sendBody(query: URLSearchParams, file: File, id: string, progress: Uplo
 }
 
 export async function upload(dir: string, sub: string, file: File, id: string, progress: UploadProgress,
-  status: (text: string) => void, readOnly: () => boolean): Promise<SavedFile> {
+  status: (text: string) => void, readOnly: () => boolean, signal: AbortSignal): Promise<SavedFile> {
   const query = new URLSearchParams({ dir, sub, name: file.name })
   const resumable = !desktop && file.size > smallFileLimit
   let offset = 0, retries = 0, probe = resumable
   while (true) {
     if (readOnly()) throw new RequestError(403, '当前为只读共享，无法上传')
     try {
-      const result = await sendBody(query, file, id, progress, !resumable ? '' : probe ? 'probe' : 'part', offset)
+      const result = await sendBody(query, file, id, progress, !resumable ? '' : probe ? 'probe' : 'part', offset, signal)
       if (typeof result !== 'number') return result
       progress(result, file.size, probe || result < offset)
       if (probe) status(result > 0 ? '续传中' : '')
@@ -160,7 +175,12 @@ export async function upload(dir: string, sub: string, file: File, id: string, p
       if (!resumable || !(e instanceof RequestError) || (e.status !== 0 && e.status !== 409 && e.status < 500) ||
         retries >= 3 || readOnly()) throw e
       status(`等待续传 ${retries + 1}/3`)
-      await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** retries))
+      await new Promise<void>(resolve => {
+        const finish = () => { clearTimeout(timer); signal.removeEventListener('abort', finish); resolve() }
+        const timer = window.setTimeout(finish, 1000 * 2 ** retries)
+        signal.addEventListener('abort', finish, { once: true })
+        if (signal.aborted) finish()
+      })
       retries++
       probe = true
     }

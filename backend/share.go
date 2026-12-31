@@ -46,6 +46,7 @@ type Message struct {
 	Time      int64  `json:"time"`
 }
 type Snapshot struct {
+	Draining   bool           `json:"draining,omitempty"`
 	Host       string         `json:"host"`
 	Dark       bool           `json:"dark"`
 	ReadOnly   bool           `json:"readOnly"`
@@ -63,6 +64,9 @@ type attempts struct {
 	until time.Time
 }
 type share struct {
+	draining        bool
+	tasks           map[*activity]bool
+	shortages       map[string]*DiskInfo
 	mu              sync.Mutex
 	base, host, pin string
 	endpoints       map[string]*endpoint
@@ -89,7 +93,7 @@ type share struct {
 }
 
 func newShare(cfg Config, host string, notify func(), received func(string)) *share {
-	s := &share{base: cfg.Folder, host: host, dark: cfg.Dark, notify: notify, received: received, done: make(chan struct{}),
+	s := &share{tasks: make(map[*activity]bool), shortages: make(map[string]*DiskInfo), base: cfg.Folder, host: host, dark: cfg.Dark, notify: notify, received: received, done: make(chan struct{}),
 		clients: make(map[*websocket.Conn]peer), sessions: make(map[string]*session), failed: make(map[string]attempts),
 		archives: make(map[string]archiveRequest), uploads: make(map[uploadKey]*uploadResult)}
 	s.setReadOnly(cfg.ReadOnly)
@@ -127,6 +131,9 @@ func (s *share) close() {
 		return
 	}
 	s.closed = true
+	for a := range s.tasks {
+		s.finishLocked(a)
+	}
 	for _, session := range s.sessions {
 		session.cancel()
 	}
@@ -147,7 +154,7 @@ func (s *share) close() {
 func (s *share) snapshot(id string) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := Snapshot{Host: s.host, Dark: s.dark, ReadOnly: s.writes == nil, UploadOnly: s.reads == nil, Me: id, Devices: []OnlineDevice{}, Messages: []Message{}}
+	out := Snapshot{Draining: s.draining, Host: s.host, Dark: s.dark, ReadOnly: s.writes == nil, UploadOnly: s.reads == nil, Me: id, Devices: []OnlineDevice{}, Messages: []Message{}}
 	if id == "host" {
 		seen := map[string]bool{}
 		for c, p := range s.clients {
@@ -187,6 +194,7 @@ func (d *Desktop) Disconnect(id string) error {
 		return errors.New("设备已离线")
 	}
 	s.dropPaused(id)
+	delete(s.shortages, id)
 	for _, session := range s.sessions {
 		if session.ID == id {
 			session.cancel()
@@ -437,6 +445,13 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 			return
 		}
 		if r.URL.Path == "/api/login" && r.Method == "POST" {
+			s.mu.Lock()
+			blocked := s.draining || s.closed
+			s.mu.Unlock()
+			if blocked {
+				expiredRequest(w)
+				return
+			}
 			s.login(w, r)
 			return
 		}
@@ -458,6 +473,17 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 			return
 		}
 		d := visitor.Device
+		s.mu.Lock()
+		draining := s.draining || s.closed
+		s.mu.Unlock()
+		if draining {
+			switch r.URL.Path {
+			case "/api/state", "/api/live", "/api/upload", "/api/cancel":
+			default:
+				expiredRequest(w)
+				return
+			}
+		}
 		if r.URL.Path != "/api/live" {
 			ctx, cancel := context.WithCancel(r.Context())
 			defer cancel()
@@ -524,11 +550,15 @@ func (s *share) handler(assets fs.FS, addr string) http.Handler {
 				serveFile(s.base, w, r)
 				return
 			}
-			s.log.download(w, r, "下载", d.Name, q.Get("name"), func(out http.ResponseWriter) { serveFile(s.base, out, r) })
+			s.download(w, r, d.Name, q.Get("name"), func(out http.ResponseWriter) { serveFile(s.base, out, r) })
 		case "POST /api/archive":
 			s.prepareArchive(w, r, d.ID)
 		case "GET /api/archive":
 			s.downloadArchive(w, r, d)
+		case "POST /api/space":
+			s.preflight(w, r, d)
+		case "POST /api/cancel":
+			s.cancelUpload(w, r, d)
 		case "POST /api/folder", "POST /api/upload":
 			s.mu.Lock()
 			access := s.writes

@@ -62,6 +62,8 @@ type Desktop struct {
 	portable      bool
 	log           *transferLog
 	active        *share
+	local         map[string]*activity
+	shortage      *DiskInfo
 	expiry        *time.Timer
 	reminder      *time.Timer
 	tray          *systemTray
@@ -164,6 +166,9 @@ func (d *Desktop) Configure(cfg Config) error {
 	changed := d.cfg.Folder != cfg.Folder
 	if err := d.saveConfig(cfg); err != nil {
 		return err
+	}
+	if changed {
+		d.shortage = nil
 	}
 	if changed && d.ctx != nil {
 		d.watchFolder()
@@ -308,6 +313,9 @@ func selectInExplorer(path string) error {
 }
 
 func (d *Desktop) Import(rel, source string) (stored savedFile, err error) {
+	return d.ImportJob(rel, source, source)
+}
+func (d *Desktop) ImportJob(rel, source, id string) (stored savedFile, err error) {
 	base := d.folder()
 	if !filepath.IsAbs(source) {
 		return savedFile{}, errors.New("请选择本机文件")
@@ -345,11 +353,17 @@ func (d *Desktop) Import(rel, source string) (stored savedFile, err error) {
 			return savedFile{}, err
 		}
 	}
-	stored, err = save(d.ctx, base, rel, name, f, st.Size(), localTimes(st), saveOptions{report: func(done int64) {
+	a, finish := d.startLocal(id, "本机", name, st.Size())
+	defer finish()
+	stored, err = save(a.ctx, base, rel, name, f, st.Size(), localTimes(st), saveOptions{report: func(done int64) {
+		a.update(done, st.Size())
 		if d.ctx != nil {
 			wr.EventsEmit(d.ctx, "progress", done, st.Size(), source)
 		}
 	}})
+	if err != nil && a.ctx.Err() != nil {
+		err = errCancelled
+	}
 	if err == nil && !stored.Duplicate {
 		d.queueFiles()
 	}

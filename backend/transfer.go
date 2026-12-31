@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -122,7 +123,14 @@ func (d *Desktop) pasteImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "不支持此剪贴板图片格式", 400)
 		return
 	}
-	stored, err := save(r.Context(), d.folder(), r.URL.Query().Get("dir"), name, body, size, fileTimes{}, saveOptions{})
+	a, finish := d.startLocal(r.Header.Get("X-AirToss-Transfer"), "本机粘贴", name, size)
+	defer finish()
+	stop := context.AfterFunc(r.Context(), a.cancel)
+	defer stop()
+	stored, err := save(a.ctx, d.folder(), r.URL.Query().Get("dir"), name, body, size, fileTimes{}, saveOptions{report: func(n int64) { a.update(n, size) }})
+	if err != nil && a.ctx.Err() != nil {
+		err = errCancelled
+	}
 	d.log.saved("导入", "本机粘贴", name, stored, size, err)
 	if err != nil {
 		http.Error(w, err.Error(), 400)
@@ -155,6 +163,7 @@ func (s *share) setReadOnly(readOnly bool) {
 		s.writes.cancel()
 		s.writes.mu.Unlock()
 		s.writes = nil
+		clear(s.shortages)
 		s.dropPaused("")
 	} else if !readOnly && s.writes == nil {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -203,7 +212,34 @@ func (s *share) replyUpload(w http.ResponseWriter, name string, file savedFile) 
 	replySaved(w, file)
 }
 
+var errCancelled = errors.New("已取消传输")
+
+// An upload ID is scoped to this authenticated device. Cancel active reads or
+// discard their parked checkpoints; never delete a published file.
+func (s *share) cancelUpload(w http.ResponseWriter, r *http.Request, v Device) {
+	key := uploadKey{v.ID, r.URL.Query().Get("id")}
+	s.mu.Lock()
+	delete(s.shortages, v.ID)
+	if u := s.uploads[key]; u != nil && u.task != nil {
+		if u.pending != nil {
+			name := u.pending.info.name
+			n := u.pending.stage.written
+			s.discardPaused(key)
+			s.mu.Unlock()
+			s.log.saved("上传", v.Name, name, savedFile{}, n, errCancelled)
+			w.WriteHeader(204)
+			return
+		}
+		u.cancelled = true
+		u.task.cancel()
+	}
+	s.mu.Unlock()
+	w.WriteHeader(204)
+}
+
 type uploadResult struct {
+	task      *activity
+	cancelled bool
 	savedFile
 	at      time.Time
 	pending *partialUpload // nil with an empty Name means a request owns this slot
@@ -226,14 +262,32 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, visitor *session,
 		writeError(w, err)
 		return
 	}
-	var part *partialUpload
-	if key.id != "" {
-		var ok bool
-		part, ok = s.claimUpload(w, key, spec, access)
-		if !ok {
-			return
-		}
+	if key.id == "" {
+		key.id = rand.Text()
 	}
+	part, task := s.claimUpload(w, key, spec, access, visitor)
+	if task == nil {
+		return
+	}
+	parked := false
+	defer func() {
+		if !parked {
+			s.finishTask(task)
+		}
+	}()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	r = r.WithContext(ctx)
+	control := http.NewResponseController(w)
+	r.Body = &uploadReader{ReadCloser: r.Body, control: control}
+	defer control.SetReadDeadline(time.Time{})
+	interrupt := sync.OnceFunc(func() { cancel(); _ = http.NewResponseController(w).SetReadDeadline(time.Now()) })
+	stopTask := context.AfterFunc(task.ctx, interrupt)
+	defer func() {
+		if !stopTask() {
+			interrupt()
+		}
+	}()
 	// Interrupt a blocked body read on permission changes, including a switch
 	// back to writable while an old request is still winding down.
 	done := make(chan struct{})
@@ -242,7 +296,19 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, visitor *session,
 		close(done)
 	})
 	if part == nil {
-		err = access.createFolder(s.base, dir)
+		// Check again at admission, including older clients and changes since the
+		// batch preflight. Never charge a partially written file for its full size.
+		var shortage *DiskInfo
+		shortage, err = checkSpace(s.base, spec.info.size, device.Name)
+		if shortage != nil {
+			s.mu.Lock()
+			s.shortages[device.ID] = shortage
+			s.mu.Unlock()
+			err = errors.New("电脑磁盘空间不足，请释放空间后重试")
+		}
+		if err == nil {
+			err = access.createFolder(s.base, dir)
+		}
 	}
 	var stored savedFile
 	if err == nil {
@@ -255,10 +321,10 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, visitor *session,
 				}
 			}
 			if err == nil {
-				stored, err = part.receive(r, visitor, access)
+				stored, err = part.receive(r, task, access)
 			}
 		} else {
-			stored, err = save(r.Context(), s.base, dir, name, r.Body, r.ContentLength, uploadTimes(spec.info.modified), saveOptions{access: access})
+			stored, err = save(r.Context(), s.base, dir, name, r.Body, r.ContentLength, uploadTimes(spec.info.modified), saveOptions{access: access, report: func(n int64) { task.update(n, spec.info.size) }})
 		}
 	}
 	if !stop() {
@@ -267,32 +333,34 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, visitor *session,
 	if err != nil && access.ctx.Err() != nil {
 		err = errReadOnly
 	}
-	if key.id != "" {
-		// Keep only confirmed bytes. A disconnected sender can query the offset
-		// even if the response to its previous chunk never arrived.
-		if part != nil && stored.Name == "" && (err == nil || errors.Is(err, errInterrupted)) {
-			offset := part.stage.written
-			if s.parkUpload(key, part, visitor, access) {
-				if err != nil {
-					writeError(w, err)
-				} else {
-					replyOffset(w, offset)
-				}
-				return
+	// Keep only confirmed bytes. A disconnected sender can query the offset
+	// even if the response to its previous chunk never arrived.
+	if part != nil && stored.Name == "" && (err == nil || errors.Is(err, errInterrupted)) {
+		offset := part.stage.written
+		if s.parkUpload(key, part, visitor, access) {
+			parked = true
+			if err != nil {
+				writeError(w, err)
+			} else {
+				replyOffset(w, offset)
 			}
-			err = errReadOnly
+			return
 		}
-		if part != nil {
-			part.stage.discard()
-		}
-		s.mu.Lock()
-		if err != nil {
-			delete(s.uploads, key)
-		} else {
-			s.uploads[key] = &uploadResult{savedFile: stored, at: time.Now()}
-		}
-		s.mu.Unlock()
+		err = errReadOnly
 	}
+	if part != nil {
+		part.stage.discard()
+	}
+	s.mu.Lock()
+	if err != nil && s.uploads[key].cancelled {
+		err = errCancelled
+	}
+	if err != nil {
+		delete(s.uploads, key)
+	} else {
+		s.uploads[key] = &uploadResult{savedFile: stored, at: time.Now()}
+	}
+	s.mu.Unlock()
 	s.log.saved("上传", device.Name, name, stored, spec.info.size, err)
 	if err != nil {
 		writeError(w, err)
@@ -305,4 +373,6 @@ func (s *share) upload(w http.ResponseWriter, r *http.Request, visitor *session,
 		}
 	}
 	s.replyUpload(w, name, stored)
+	// Flush the final confirmation before a draining share may close its sockets.
+	_ = http.NewResponseController(w).Flush()
 }

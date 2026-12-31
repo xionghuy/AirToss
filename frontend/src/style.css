@@ -1293,3 +1293,34 @@ nav {
     white-space: nowrap;
   }
 }
+
+/* Transient transfer states share the existing file pane and history popover. */
+.liveTasks { padding-top: 8px; }
+.liveTasks .transfer { margin: 7px 0; border-bottom: 1px solid var(--border); }
+.liveTasks .transfer > .between:first-child { font-weight: 500; }
+.transfer .cancelTransfer { flex: none; color: var(--blue); min-height: 34px; }
+.transfer .clip { flex: 1; }
+.spaceWarning, .batchResult {
+  flex: none;
+  margin: 7px 0;
+  padding: 10px 12px;
+  border-radius: 11px;
+  font-size: 13px;
+  background: var(--pale);
+  overflow-wrap: anywhere;
+}
+.spaceWarning { color: #98500b; background: #fff3df; }
+.spaceWarning small { color: inherit; }
+.spaceWarning progress { accent-color: #ec9836; margin: 6px 0; }
+.spaceWarning .between { flex-wrap: wrap; gap: 4px; }
+.spaceWarning button, .batchResult button { min-height: 32px; min-width: 32px; }
+.spaceActions { margin-top: 6px; flex-wrap: wrap; }
+.spaceActions button { flex: 1; background: #fff; color: #235cc4; border-radius: 8px; padding: 4px 6px; }
+.resultCounts { display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.resultCounts b { font-size: 16px; font-variant-numeric: tabular-nums; }
+.confirmTransfer { position: fixed; inset: 0; z-index: 14; background: #12264155; display: grid; place-items: center; padding: 16px; }
+.confirmTransfer section { background: white; color: #172844; width: min(100%, 340px); padding: 20px; border-radius: 16px; }
+.confirmTransfer h2 { font-size: 17px; }
+.confirmTransfer p { margin: 10px 0 17px; color: var(--muted); font-size: 14px; }
+.confirmTransfer button { flex: 1; padding: 0 8px; min-height: 42px; }
+.confirmTransfer .outline { color: #bf373d; border-color: #efb1b1; }

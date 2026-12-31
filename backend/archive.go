@@ -116,7 +116,7 @@ func (s *share) downloadArchive(w http.ResponseWriter, r *http.Request, owner De
 	if a.Folder != "" {
 		filename = a.Folder + ".zip"
 	}
-	s.log.download(w, r, "下载", owner.Name, filename, func(out http.ResponseWriter) {
+	s.download(w, r, owner.Name, filename, func(out http.ResponseWriter) {
 		s.writeArchive(out, r, a, filename)
 	})
 }

@@ -128,3 +128,8 @@
   color: #98beff;
   background: #1b375e;
 }
+
+[data-theme='dark'] .spaceWarning { background: #392c1b; color: #ffd299; }
+[data-theme='dark'] .spaceActions button { background: #202b3a; color: #9dc2ff; }
+[data-theme='dark'] .confirmTransfer section { background: #161d28; color: #edf2fc; }
+[data-theme='dark'] .confirmTransfer .outline { color: #ffaaa6; border-color: #824449; background: #321f26; }

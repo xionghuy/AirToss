@@ -147,6 +147,7 @@ func (d *Desktop) SetTemporary(enabled bool, minutes int) error {
 // mutex, so a callback can only stop the share and timer it belongs to.
 func (d *Desktop) resetExpiry() {
 	d.cancelExpiry()
+	d.resumeSharing()
 	if d.active != nil && d.cfg.Temporary {
 		d.armExpiry(time.Duration(d.cfg.Minutes) * time.Minute)
 	}
@@ -157,12 +158,25 @@ func (d *Desktop) ExtendSharing(deadline int64) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	remaining := time.Until(time.UnixMilli(deadline))
-	if d.active == nil || d.expires != deadline || remaining <= 0 || remaining > time.Minute {
+	if d.active == nil || d.expires != deadline || deadline == 0 || remaining > time.Minute {
 		return errors.New("共享时间已变化")
 	}
 	d.cancelExpiry()
-	d.armExpiry(remaining + 30*time.Minute)
+	d.resumeSharing()
+	d.armExpiry(max(remaining, 0) + 30*time.Minute)
 	return nil
+}
+
+func (d *Desktop) resumeSharing() {
+	if s := d.active; s != nil {
+		s.mu.Lock()
+		was := s.draining
+		s.draining = false
+		s.mu.Unlock()
+		if was {
+			s.broadcast("state", "all")
+		}
+	}
 }
 
 func (d *Desktop) cancelExpiry() {
@@ -185,6 +199,24 @@ func (d *Desktop) armExpiry(duration time.Duration) {
 		d.mu.Lock()
 		if d.active != s || d.expiry != timer {
 			d.mu.Unlock()
+			return
+		}
+		s.mu.Lock()
+		first := !s.draining
+		s.draining = true
+		active := len(s.tasks) > 0
+		s.mu.Unlock()
+		if active {
+			// Only poll while draining. A reset, extension or explicit stop invalidates
+			// this exact timer; never let an old callback stop a new session.
+			timer.Reset(300 * time.Millisecond)
+			d.mu.Unlock()
+			if first {
+				s.broadcast("state", "all")
+				if d.ctx != nil {
+					wr.EventsEmit(d.ctx, "sync")
+				}
+			}
 			return
 		}
 		d.active = nil
@@ -210,7 +242,7 @@ func (d *Desktop) armExpiry(duration time.Duration) {
 			if d.ctx != nil {
 				wr.EventsEmit(d.ctx, "expiring", deadline)
 				if notifications {
-					_ = wr.SendNotification(d.ctx, wr.NotificationOptions{Title: "AirToss · 共享即将到期", Body: "共享将在 1 分钟内停止，打开 AirToss 可延长 30 分钟。"})
+					_ = wr.SendNotification(d.ctx, wr.NotificationOptions{Title: "AirToss · 共享即将到期", Body: "共享将在 1 分钟内到期，正在传输的文件会继续。可延长 30 分钟。"})
 				}
 			}
 		})
