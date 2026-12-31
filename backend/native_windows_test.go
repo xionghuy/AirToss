@@ -38,6 +38,7 @@ func TestTrayShare(t *testing.T) {
 	}
 	server := httptest.NewUnstartedServer(nil)
 	s := newShare(d.cfg, d.host, server.Listener.Addr().String(), func() {}, func(string) {})
+	s.uploaded = d.receivedFile
 	server.Config.Handler = s.handler(assets)
 	s.http, d.active = server.Config, s
 	server.Start()
@@ -68,6 +69,8 @@ func TestTrayShare(t *testing.T) {
 	}
 	verified := make(chan bool, 1)
 	opts.OnDomReady = func(ctx context.Context) {
+		receipt := make(chan string, 2)
+		wr.EventsOn(ctx, "received", func(v ...interface{}) { receipt <- fmt.Sprint(v...) })
 		wr.WindowExecJS(ctx, `setTimeout(()=>document.querySelector('[aria-label="关闭到托盘"]').click(), 500)`)
 		go func() {
 			defer systray.Quit()
@@ -82,14 +85,34 @@ func TestTrayShare(t *testing.T) {
 			}
 			defer r.Body.Close()
 			b, _ := io.ReadAll(r.Body)
-			verified <- r.StatusCode == 200 && string(b) == "online"
+			if r.StatusCode != 200 || string(b) != "online" {
+				return
+			}
+			for _, name := range []string{"one.txt", "two.txt"} {
+				req, _ := http.NewRequest("POST", server.URL+"/api/upload?name="+name, strings.NewReader("received"))
+				req.Header.Set("X-AirToss", "1")
+				resp, err := client.Do(req)
+				if err != nil {
+					return
+				}
+				resp.Body.Close()
+				if resp.StatusCode != 200 {
+					return
+				}
+			}
+			select {
+			case body := <-receipt:
+				verified <- body == "已收到 2 个文件"
+			case <-time.After(5 * time.Second):
+				t.Error("no receipt while in the system tray")
+			}
 		}()
 	}
 	if err := wails.Run(opts); err != nil {
 		t.Fatal(err)
 	}
 	if len(verified) == 0 || !<-verified || !s.closed || d.active != nil {
-		t.Fatal("expected an active download after title-bar close and a stopped share after tray exit")
+		t.Fatal("expected a download and combined receipt after title-bar close, and a stopped share after tray exit")
 	}
 }
 
@@ -106,33 +129,50 @@ func TestHiddenDesktop(t *testing.T) {
 	}
 	defer windows.CoUninitialize()
 	base := t.TempDir()
-	src := filepath.Join(t.TempDir(), "拖入的文件.txt")
+	folder := filepath.Join(t.TempDir(), "拖入的文件夹")
+	if err := os.MkdirAll(filepath.Join(folder, "子目录"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(folder, "子目录", "拖入的文件.txt")
 	os.WriteFile(src, []byte("测试内容"), 0600)
 	d := &Desktop{host: "电脑", cfg: Config{Folder: base, PINMode: pinNone}}
 	opts := appOptions(d)
-	opts.OnStartup = func(ctx context.Context) { d.ctx = ctx }
+	opts.OnStartup = func(ctx context.Context) {
+		d.ctx = ctx
+		d.watchFolder()
+	}
 	opts.OnBeforeClose = nil
 	opts.SingleInstanceLock = nil
 	opts.StartHidden = true
+	feedback := make(chan string, 1)
 	opts.OnDomReady = func(ctx context.Context) {
-		wr.EventsOn(ctx, "feedback", func(v ...interface{}) { fmt.Println("UI result", v); wr.Quit(ctx) })
+		wr.EventsOn(ctx, "feedback", func(v ...interface{}) { feedback <- fmt.Sprint(v); wr.Quit(ctx) })
 		time.AfterFunc(15*time.Second, func() { wr.Quit(ctx) })
-		paths, _ := json.Marshal([]string{src})
+		paths, _ := json.Marshal([]string{folder})
+		time.AfterFunc(1800*time.Millisecond, func() {
+			_ = os.WriteFile(filepath.Join(base, "外部新增.txt"), []byte("external"), 0600)
+		})
 		wr.WindowExecJS(ctx, fmt.Sprintf(`setTimeout(async()=>{
     try{
      const box=document.querySelector('.drop');
      if(!box)throw Error('Not rendered: '+document.body.innerText);
      const rect=box.getBoundingClientRect();
      runtime.EventsEmit('wails:file-drop',rect.left+40,rect.top+20,%s);
-     setTimeout(()=>runtime.EventsEmit('feedback',document.body.innerText),2000)
+     setTimeout(()=>runtime.EventsEmit('feedback',document.querySelector('.fileList').innerText),2200)
     }catch(e){runtime.EventsEmit('feedback',String(e))}
   },1000)`, paths))
 	}
 	if err := wails.Run(opts); err != nil {
 		t.Fatal(err)
 	}
-	b, _ := os.ReadFile(filepath.Join(base, filepath.Base(src)))
+	b, _ := os.ReadFile(filepath.Join(base, filepath.Base(folder), "子目录", filepath.Base(src)))
 	if string(b) != "测试内容" {
 		t.Fatalf("dropped file is missing")
+	}
+	if len(feedback) == 0 {
+		t.Fatal("no WebView feedback")
+	}
+	if text := <-feedback; !strings.Contains(text, "外部新增.txt") || !strings.Contains(text, filepath.Base(folder)) {
+		t.Fatalf("file list did not refresh: %s", text)
 	}
 }

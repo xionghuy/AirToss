@@ -1,0 +1,168 @@
+package main
+
+import (
+	"errors"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+func createFolder(base, rel string) error {
+	root, err := openDirectory(base, rel, true)
+	if err != nil {
+		return errors.New("无法创建目录，请检查名称和权限")
+	}
+	return root.Close()
+}
+
+type importItem struct {
+	Source string `json:"source"`
+	Dir    string `json:"dir"`
+	Folder bool   `json:"folder"`
+	Error  string `json:"error,omitempty"`
+}
+
+// Finish walking before copying anything. Keep one job per file (and empty
+// folder), so retrying one unreadable file cannot duplicate its siblings.
+func (d *Desktop) PlanImport(dest string, sources []string) []importItem {
+	base := d.folder()
+	var jobs []importItem
+	for _, source := range sources {
+		source = filepath.Clean(source)
+		name := filepath.Base(source)
+		job := importItem{Source: source, Dir: dest}
+		st, err := os.Lstat(source)
+		if err != nil || !filepath.IsAbs(source) || !validName(name) || st.Mode()&os.ModeSymlink != 0 {
+			job.Error = "文件或文件夹不可用"
+		} else if st.IsDir() {
+			target := filepath.Join(base, filepath.FromSlash(dest), name)
+			rel, err := filepath.Rel(source, target)
+			if err == nil && filepath.IsLocal(rel) {
+				job.Error = "不能把文件夹复制到自身或其子目录"
+			} else {
+				jobs = append(jobs, walkImport(source, dest)...)
+				continue
+			}
+		}
+		jobs = append(jobs, job)
+	}
+	return jobs
+}
+
+func walkImport(source, dest string) []importItem {
+	var jobs []importItem
+	err := filepath.WalkDir(source, func(path string, f fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !validName(f.Name()) || f.Type()&os.ModeSymlink != 0 {
+			if f.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !f.IsDir() && !f.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(filepath.Dir(source), path)
+		if err != nil {
+			return err
+		}
+		parent := filepath.Dir(rel)
+		dir := dest
+		if parent != "." {
+			dir = filepath.ToSlash(filepath.Join(dest, parent))
+		}
+		// A parent with children will be created while importing those children.
+		if n := len(jobs); n > 0 && jobs[n-1].Folder && jobs[n-1].Source == filepath.Dir(path) {
+			jobs = jobs[:n-1]
+		}
+		jobs = append(jobs, importItem{Source: path, Dir: dir, Folder: f.IsDir()})
+		return nil
+	})
+	if err != nil {
+		return []importItem{{Source: source, Dir: dest, Error: "无法读取文件夹中的部分内容，请检查权限"}}
+	}
+	return jobs
+}
+
+type uploadKey struct{ device, id string }
+type uploadResult struct {
+	name string
+	at   time.Time
+}
+
+// Retain recent successes across a lost HTTP response. Only the first request
+// with a given device and transfer ID is allowed to publish the file.
+func (s *share) upload(w http.ResponseWriter, r *http.Request, device string) {
+	q := r.URL.Query()
+	dir, name := q.Get("dir"), q.Get("name")
+	key := uploadKey{device, r.Header.Get("X-AirToss-Transfer")}
+	if !validName(name) || len(key.id) > 80 {
+		http.Error(w, "文件名或传输编号无效", 400)
+		return
+	}
+	if key.id != "" {
+		s.mu.Lock()
+		if prev := s.uploads[key]; prev != nil {
+			stored := prev.name
+			s.mu.Unlock()
+			if stored == "" {
+				http.Error(w, "文件仍在传输，请稍后重试", 409)
+			} else {
+				reply(w, stored)
+			}
+			return
+		}
+		if len(s.uploads) >= 1024 {
+			var oldest uploadKey
+			var at time.Time
+			for k, v := range s.uploads {
+				if v.name != "" && (at.IsZero() || v.at.Before(at)) {
+					oldest, at = k, v.at
+				}
+			}
+			if at.IsZero() {
+				s.mu.Unlock()
+				http.Error(w, "传输任务过多", 429)
+				return
+			}
+			delete(s.uploads, oldest)
+		}
+		s.uploads[key] = &uploadResult{}
+		s.mu.Unlock()
+	}
+	var err error
+	if sub := q.Get("sub"); sub != "" {
+		if dir != "" {
+			dir += "/"
+		}
+		dir += sub
+		err = createFolder(s.base, dir)
+	}
+	var stored string
+	if err == nil {
+		times := uploadTimes(r.Header.Get("X-AirToss-Modified"))
+		stored, err = save(r.Context(), s.base, dir, name, r.Body, r.ContentLength, times, nil)
+	}
+	if key.id != "" {
+		s.mu.Lock()
+		if err != nil {
+			delete(s.uploads, key)
+		} else {
+			s.uploads[key] = &uploadResult{stored, time.Now()}
+		}
+		s.mu.Unlock()
+	}
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	s.filesChanged()
+	if s.uploaded != nil {
+		s.uploaded(stored)
+	}
+	reply(w, stored)
+}

@@ -22,11 +22,12 @@ type Device struct {
 	Name string `json:"name"`
 }
 type Message struct {
-	From string `json:"from"`
-	To   string `json:"to"`
-	Name string `json:"name"`
-	Text string `json:"text"`
-	Time int64  `json:"time"`
+	RequestID string `json:"-"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Name      string `json:"name"`
+	Text      string `json:"text"`
+	Time      int64  `json:"time"`
 }
 type Snapshot struct {
 	Host     string    `json:"host"`
@@ -37,7 +38,7 @@ type Snapshot struct {
 }
 type peer struct {
 	Device
-	pending chan struct{}
+	state, files chan struct{}
 }
 type attempts struct {
 	count int
@@ -55,11 +56,16 @@ type share struct {
 	dark                  bool
 	notify                func()
 	received              func(string)
+	fileUpdate            func()
+	uploaded              func(string)
+	archives              map[string]archiveRequest
+	uploads               map[uploadKey]*uploadResult
 }
 
 func newShare(cfg Config, host, addr string, notify func(), received func(string)) *share {
 	s := &share{base: cfg.Folder, host: host, addr: addr, dark: cfg.Dark, notify: notify, received: received,
-		clients: make(map[*websocket.Conn]peer), sessions: make(map[string]Device), failed: make(map[string]attempts)}
+		clients: make(map[*websocket.Conn]peer), sessions: make(map[string]Device), failed: make(map[string]attempts),
+		archives: make(map[string]archiveRequest), uploads: make(map[uploadKey]*uploadResult)}
 	switch cfg.PINMode {
 	case pinNone:
 	case pinFixed:
@@ -107,23 +113,52 @@ func (s *share) snapshot(id string) Snapshot {
 	return out
 }
 
-func (s *share) changed() {
+func (s *share) broadcast(kind, target string) {
 	s.mu.Lock()
 	for _, p := range s.clients {
+		if target != "all" && p.ID != target {
+			continue
+		}
+		ch := p.state
+		if kind == "files" {
+			ch = p.files
+		}
 		select {
-		case p.pending <- struct{}{}:
+		case ch <- struct{}{}:
 		default:
 		}
 	}
 	s.mu.Unlock()
-	s.notify()
 }
 
-func (s *share) send(from Device, to, text string) error {
+func (s *share) filesChanged() {
+	if s.fileUpdate != nil {
+		s.fileUpdate()
+	} else {
+		s.broadcast("files", "all")
+	}
+}
+
+func (s *share) send(from Device, to, text, id string) error {
+	if len(id) > 80 {
+		return errors.New("消息编号无效")
+	}
 	if strings.TrimSpace(text) == "" || len(text) > 65536 {
 		return errors.New("请输入不超过 64 KB 的文字")
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errors.New("共享已停止")
+	}
+	if id != "" {
+		for _, m := range s.history {
+			if m.From == from.ID && m.RequestID == id {
+				s.mu.Unlock()
+				return nil
+			}
+		}
+	}
 	if from.ID != "host" {
 		to = "host"
 	} else {
@@ -139,19 +174,18 @@ func (s *share) send(from Device, to, text string) error {
 			return errors.New("暂时没有连接的设备")
 		}
 	}
-	if s.closed {
-		s.mu.Unlock()
-		return errors.New("共享已停止")
-	}
-	s.history = append(s.history, Message{from.ID, to, from.Name, text, time.Now().UnixMilli()})
+	s.history = append(s.history, Message{id, from.ID, to, from.Name, text, time.Now().UnixMilli()})
 	if len(s.history) > 100 {
 		s.history = s.history[1:]
 	}
 	s.mu.Unlock()
 	if from.ID != "host" {
 		s.received(text)
+		s.broadcast("state", from.ID)
+	} else {
+		s.broadcast("state", to)
 	}
-	s.changed()
+	s.notify()
 	return nil
 }
 
@@ -161,7 +195,8 @@ func (s *share) live(w http.ResponseWriter, r *http.Request, d Device) {
 		return
 	}
 	defer c.Close()
-	p := peer{d, make(chan struct{}, 1)}
+	p := peer{d, make(chan struct{}, 1), make(chan struct{}, 1)}
+	p.state <- struct{}{}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -169,8 +204,8 @@ func (s *share) live(w http.ResponseWriter, r *http.Request, d Device) {
 	}
 	s.clients[c] = p
 	s.mu.Unlock()
-	s.changed()
-	defer func() { s.mu.Lock(); delete(s.clients, c); s.mu.Unlock(); s.changed() }()
+	s.notify()
+	defer func() { s.mu.Lock(); delete(s.clients, c); s.mu.Unlock(); s.notify() }()
 	done := make(chan struct{})
 	c.SetReadLimit(1024)
 	c.SetReadDeadline(time.Now().Add(45 * time.Second))
@@ -186,18 +221,23 @@ func (s *share) live(w http.ResponseWriter, r *http.Request, d Device) {
 	timer := time.NewTicker(15 * time.Second)
 	defer timer.Stop()
 	for {
+		var kind string
 		select {
 		case <-done:
 			return
-		case <-p.pending:
-			c.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if c.WriteMessage(websocket.TextMessage, []byte("sync")) != nil {
-				return
-			}
+		case <-p.state:
+			kind = "state"
+		case <-p.files:
+			kind = "files"
 		case <-timer.C:
 			if c.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
 				return
 			}
+			continue
+		}
+		c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if c.WriteMessage(websocket.TextMessage, []byte(kind)) != nil {
+			return
 		}
 	}
 }
@@ -326,12 +366,13 @@ func (s *share) handler(assets fs.FS) http.Handler {
 		case "POST /api/message":
 			var body struct {
 				Text string `json:"text"`
+				ID   string `json:"id"`
 			}
 			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 400000)).Decode(&body) != nil {
 				http.Error(w, "消息过长或无效", 400)
 				return
 			}
-			if err := s.send(d, "host", body.Text); err != nil {
+			if err := s.send(d, "host", body.Text, body.ID); err != nil {
 				http.Error(w, err.Error(), 400)
 				return
 			}
@@ -345,16 +386,19 @@ func (s *share) handler(assets fs.FS) http.Handler {
 			reply(w, items)
 		case "GET /api/file", "HEAD /api/file":
 			serveFile(s.base, w, r)
-		case "POST /api/upload":
-			q := r.URL.Query()
-			times := uploadTimes(r.Header.Get("X-AirToss-Modified"))
-			name, err := save(r.Context(), s.base, q.Get("dir"), q.Get("name"), r.Body, r.ContentLength, times, nil)
-			if err != nil {
+		case "POST /api/archive":
+			s.prepareArchive(w, r, d.ID)
+		case "GET /api/archive":
+			s.downloadArchive(w, r, d.ID)
+		case "POST /api/folder":
+			if err := createFolder(s.base, r.URL.Query().Get("dir")); err != nil {
 				http.Error(w, err.Error(), 400)
 				return
 			}
-			s.changed()
-			reply(w, name)
+			s.filesChanged()
+			w.WriteHeader(204)
+		case "POST /api/upload":
+			s.upload(w, r, d.ID)
 		default:
 			http.NotFound(w, r)
 		}

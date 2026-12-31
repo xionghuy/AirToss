@@ -2,6 +2,9 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ChoicePicker from './ChoicePicker.vue'
 import PhotoViewer from './PhotoViewer.vue'
+import ShareTimer from './ShareTimer.vue'
+import { version } from '../package.json'
+import { useTransfers } from './transfers'
 import {
   ChevronRight,
   Moon,
@@ -22,6 +25,7 @@ import {
   Upload,
   ArrowUp,
   Download,
+  ListChecks,
   Folder,
   File,
   FileText,
@@ -46,7 +50,7 @@ import {
   clock,
   fileTime,
   size,
-  upload,
+  requestID,
 } from './api'
 
 const state = ref<State>({
@@ -103,9 +107,13 @@ const pendingFolder = ref(''),
 const preview = ref(''),
   fileInput = ref<HTMLInputElement>()
 const toast = ref(''),
-  fallback = ref(''),
-  notice = ref(''),
-  move = ref({ title: '', done: 0, total: 0, speed: 0 })
+  fallback = ref('')
+const { move, progress, notice, dismiss, transfer } = useTransfers(tell, () => void connect())
+const batch = ref(false), checked = ref<string[]>([]), packing = ref(false)
+const selectedNames = computed(() => new Set(checked.value))
+const downloadable = computed(() => files.value.filter(f => !f.dir).map(f => f.name))
+const sending = ref(false)
+let lastAttempt: { text: string; target: string; id: string } | undefined
 const text = ref(''),
   target = ref('all'),
   composer = ref<HTMLTextAreaElement>(),
@@ -151,9 +159,10 @@ const pinModes = [
 ] as const
 const current = computed(() => dir.value.split('/').pop() || '共享文件')
 let timer: number,
-  progressStart = 0,
   request = 0,
   refreshId = 0,
+  stateTimer: number,
+  filesPending = false,
   socket: WebSocket | undefined,
   retry: number
 
@@ -192,7 +201,12 @@ async function loadFiles(path = dir.value) {
       ? await desktop.Files(path)
       : await api<Entry[]>('files?' + new URLSearchParams({ dir: path }))
     if (id !== request) return
+    if (path !== dir.value) cancelBatch()
     files.value = items
+    if (checked.value.length) {
+      const available = new Set(downloadable.value)
+      checked.value = checked.value.filter(name => available.has(name))
+    }
     dir.value = path
     fileError.value = ''
   } catch (e) {
@@ -205,12 +219,51 @@ async function loadFiles(path = dir.value) {
     else {
       fileError.value = e instanceof Error ? e.message : String(e)
       files.value = []
+      cancelBatch()
     }
   } finally {
-    if (id === request) loading.value = false
+    if (id === request) {
+      loading.value = false
+      if (filesPending) refreshFiles()
+    }
+  }
+}
+function refreshFiles() {
+  filesPending = loading.value || !!move.value.title || (!desktop && document.hidden)
+  if (!filesPending) void loadFiles()
+}
+watch(() => move.value.title, title => {
+  if (!title && filesPending) refreshFiles()
+})
+function cancelBatch() {
+  batch.value = false
+  checked.value = []
+}
+function toggleFile(name: string) {
+  if (checked.value.includes(name)) checked.value = checked.value.filter(n => n !== name)
+  else checked.value.push(name)
+}
+async function downloadBatch() {
+  if (!checked.value.length || packing.value) return
+  packing.value = true
+  try {
+    const id = await api<string>('archive', { dir: dir.value, names: checked.value })
+    const link = document.createElement('a')
+    link.href = '/api/archive?' + new URLSearchParams({ id })
+    link.download = 'AirToss.zip'
+    document.body.append(link)
+    link.click()
+    link.remove()
+    tell(`已开始下载 ${checked.value.length} 个文件`)
+    cancelBatch()
+  } catch (e) {
+    tell(e)
+  } finally {
+    packing.value = false
   }
 }
 async function sync() {
+  clearTimeout(stateTimer)
   const id = ++refreshId
   const latest = desktop ? await desktop.State() : await api<State>('state')
   if (id !== refreshId) return
@@ -220,7 +273,14 @@ async function sync() {
       target.value = 'all'
   }
   state.value = latest
-  await loadFiles()
+}
+function queueState() {
+  clearTimeout(stateTimer)
+  stateTimer = window.setTimeout(() => sync().catch(e => desktop ? tell(e) : socket?.close()), 55)
+}
+function reload() {
+  refreshFiles()
+  void sync().catch(tell)
 }
 function suspend() {
   online.value = false
@@ -321,6 +381,9 @@ function endChatInput() {
   restoreAfterKeyboard()
 }
 onUnmounted(() => {
+  clearTimeout(stateTimer)
+  clearTimeout(retry)
+  clearTimeout(timer)
   stopFitting?.()
   stopRestoring?.()
   window.visualViewport?.removeEventListener('resize', checkChatKeyboard)
@@ -351,8 +414,11 @@ async function connect(code = '') {
     loginError.value = ''
     pin.value = ''
     socket = new WebSocket('ws://' + location.host + '/api/live')
-    socket.onopen = () => (online.value = true)
-    socket.onmessage = () => sync().catch(() => socket?.close())
+    socket.onopen = () => {
+      online.value = true
+      refreshFiles()
+    }
+    socket.onmessage = event => event?.data === 'files' ? refreshFiles() : queueState()
     socket.onclose = suspend
   } catch (e) {
     if (e instanceof RequestError && [401, 429].includes(e.status)) {
@@ -422,6 +488,8 @@ async function changeFolder() {
   try {
     if (restart) await desktop.Stop()
     await desktop.Configure(cfg)
+    dismiss()
+    cancelBatch()
     dir.value = ''
     pendingFolder.value = ''
     target.value = 'all'
@@ -432,38 +500,9 @@ async function changeFolder() {
     tell(e)
   } finally {
     await sync()
+    await loadFiles()
     busy.value = false
   }
-}
-function progress(done: number, total: number) {
-  Object.assign(move.value, { done, total, speed: done / Math.max(0.1, (Date.now() - progressStart) / 1000) })
-}
-async function transfer(input: (string | File)[]) {
-  if (!input?.length || move.value.title || pendingFolder.value || preview.value) return
-  const dest = dir.value
-  const failures: string[] = []
-  let complete = 0,
-    last = ''
-  for (const [i, f] of input.entries()) {
-    const name = typeof f === 'string' ? f.split(/[\\/]/).pop() : f.name
-    move.value = { title: `${i + 1}/${input.length}　${name}`, done: 0, total: 0, speed: 0 }
-    progressStart = Date.now()
-    try {
-      last = typeof f === 'string' ? await desktop!.Import(dest, f) : await upload(dest, f, progress)
-      complete++
-    } catch (e) {
-      failures.push(`${name}：${e instanceof Error ? e.message : String(e)}`)
-      if (e instanceof RequestError && e.status === 401) {
-        void connect()
-        break
-      }
-    }
-  }
-  move.value.title = ''
-  if (failures.length)
-    notice.value = `已添加 ${complete} 个，${input.length - complete} 个未完成。${failures[0]}`
-  else tell(complete === 1 ? `已添加 ${last}` : `已添加 ${complete} 个文件`)
-  await loadFiles()
 }
 async function choose() {
   if (!desktop) {
@@ -474,7 +513,7 @@ async function choose() {
   selecting.value = true
   try {
     const paths = await desktop.PickFiles()
-    if (paths?.length) await transfer(paths)
+    if (paths?.length) await transfer(dir.value, paths)
   } catch (e) {
     tell(e)
   } finally {
@@ -485,23 +524,25 @@ function selected(event: Event) {
   const input = event.target as HTMLInputElement
   const items = Array.from(input.files || [])
   input.value = ''
-  void transfer(items)
+  void transfer(dir.value, items)
 }
 function drop(e: DragEvent) {
   dragging.value = false
-  if (!desktop && e.dataTransfer) void transfer(Array.from(e.dataTransfer.files))
+  if (!desktop && online.value && e.dataTransfer) void transfer(dir.value, e.dataTransfer)
 }
-function href(f: Entry, inline = false) {
+function href(f: Entry, inline: boolean | 'thumb' = false) {
   return (
     '/api/file?' +
-    new URLSearchParams({ dir: dir.value, name: f.name, preview: inline ? '1' : '0', v: String(f.time) })
+    new URLSearchParams({ dir: dir.value, name: f.name, preview: inline === true ? '1' : '0',
+      thumb: inline === 'thumb' ? '1' : '0', v: `${f.time}-${f.size}` })
   )
 }
 function isPhoto(f: Entry) {
   return f.image || (ios && !f.dir && /\.hei[cf]$/i.test(f.name))
 }
 function openEntry(f: Entry) {
-  if (f.dir) void loadFiles([dir.value, f.name].filter(Boolean).join('/'))
+  if (batch.value && !f.dir) toggleFile(f.name)
+  else if (f.dir) void loadFiles([dir.value, f.name].filter(Boolean).join('/'))
   else if (ios && isPhoto(f)) photo.value = f
   else if (f.image) preview.value = href(f, true)
   else if (desktop) desktop.Open(dir.value, f.name).catch(tell)
@@ -509,17 +550,28 @@ function openEntry(f: Entry) {
 }
 async function send() {
   const value = text.value
-  if (!value.trim() || !chatReady.value) return
+  if (!value.trim() || !chatReady.value || sending.value) return
+  sending.value = true
+  const to = target.value
+  const beforeSend = refreshId
   try {
-    if (desktop) await desktop.Send(target.value, value)
-    else await api('message', { text: value })
+    if (lastAttempt?.text !== value || lastAttempt.target !== to)
+      lastAttempt = { text: value, target: to, id: requestID() }
+    const id = lastAttempt.id
+    if (desktop) await desktop.Send(to, value, id)
+    else await api('message', { text: value, id })
+    lastAttempt = undefined
     if (text.value === value) {
       text.value = ''
       if (ios) composer.value?.blur()
     }
-    await sync()
+    // The WebSocket or native event may have already refreshed the chat
+    // while a slow HTTP acknowledgement was on its way back.
+    if (refreshId === beforeSend) queueState()
   } catch (e) {
     tell(e)
+  } finally {
+    sending.value = false
   }
 }
 function bottom() {
@@ -559,11 +611,19 @@ onMounted(async () => {
       },
       { passive: false },
     )
-    runtime.EventsOn('sync', () => sync().catch(tell))
+    runtime.EventsOn('sync', queueState)
+    runtime.EventsOn('files', refreshFiles)
+    runtime.EventsOn('received', tell)
+    runtime.EventsOn('expired', () => {
+      queueState()
+      tell('临时共享已到期，连接已关闭')
+    })
     runtime.EventsOn('progress', progress)
-    runtime.OnFileDrop((_x, _y, paths) => transfer(paths), true)
+    runtime.OnFileDrop((_x, _y, paths) => {
+      if (!pendingFolder.value && !preview.value && !busy.value) void transfer(dir.value, paths)
+    }, true)
     try {
-      await sync()
+      await Promise.all([sync(), loadFiles()])
     } catch (e) {
       tell(e)
     } finally {
@@ -584,7 +644,10 @@ onMounted(async () => {
       if (!document.hidden && phoneScheme) syncPhoneScheme()
       if (!document.hidden && !locked.value) {
         markChatRead()
-        if (socket?.readyState === WebSocket.OPEN) sync().catch(() => socket?.close())
+        if (socket?.readyState === WebSocket.OPEN) {
+          if (filesPending) refreshFiles()
+          queueState()
+        }
         else void connect()
       }
     })
@@ -595,7 +658,7 @@ onMounted(async () => {
 <template>
   <div ref="shell" class="shell" :class="desktop ? 'desktop' : 'guest'">
     <header class="between" @dblclick.self="desktop && runtime.WindowToggleMaximise()">
-      <div class="brand"><img src="/logo.svg" alt="" />AirToss</div>
+      <div class="brand"><img src="/logo.svg" alt="" />AirToss<small>v{{ version }}</small></div>
       <div v-if="desktop" class="row tools">
         <button :title="themeLabel" :aria-label="themeLabel" :disabled="waiting || busy" @click="toggleTheme">
           <Sun v-if="state.dark" /><Moon v-else />
@@ -642,14 +705,16 @@ onMounted(async () => {
             <button :disabled="busy" :class="running ? 'outline' : 'primary'" @click="service">
               {{ running ? '停止共享' : '开启共享' }}
             </button>
-            <span v-if="running" class="row" :title="state.devices.map((v) => v.name).join('、')"
-              ><Smartphone :size="16" />{{
+            <ShareTimer v-if="state.config" :config="state.config" :expires="state.expires"
+              :running="running" :busy="busy" @saved="sync().catch(tell)" @error="tell" />
+            <span v-if="running" class="row connected" :title="state.devices.map((v) => v.name).join('、')"
+              ><Smartphone :size="16" /><span class="clip">{{
                 !state.devices.length
                   ? '等待设备连接'
                   : state.devices.length === 1
                     ? state.devices[0].name + ' 已连接'
                     : state.devices.length + ' 台设备在线'
-              }}</span
+              }}</span></span
             >
           </div>
         </div>
@@ -690,7 +755,7 @@ onMounted(async () => {
           <button :class="{ active: tab === 'chat' }" @click="tab = 'chat'">
             文字互传<i v-if="unread" class="unread" />
           </button>
-          <button class="muted" aria-label="刷新" @click="sync().catch(tell)">
+          <button class="muted" aria-label="刷新" @click="reload">
             <RefreshCw :class="{ spin: loading }" />
           </button>
         </nav>
@@ -717,19 +782,27 @@ onMounted(async () => {
               </button>
             </div>
           </div>
-          <div v-else class="between paneTitle">
+          <div v-else-if="batch" class="between batchBar">
+            <button @click="cancelBatch">取消</button>
+            <button @click="checked = checked.length === downloadable.length ? [] : [...downloadable]">
+              {{ checked.length === downloadable.length ? '取消全选' : '全选' }}
+            </button>
+            <button class="primary" :disabled="packing || !checked.length || !online" @click="downloadBatch">
+              <Download :size="16" />下载 ZIP ({{ checked.length }})
+            </button>
+          </div>
+          <div v-else class="between guestActions">
             <h2>共享文件</h2>
+            <button class="primary mobileUpload" :disabled="!online || !!move.title" @click="choose">
+              <template v-if="move.title"><LoaderCircle class="spin" />正在上传</template>
+              <template v-else><Upload :size="19" />上传文件</template>
+            </button>
+            <button class="selectFiles" :disabled="!downloadable.length || !!move.title" @click="batch = true">
+              <ListChecks :size="18" />批量下载
+            </button>
           </div>
           <button
-            v-if="!desktop"
-            class="primary mobileUpload"
-            :disabled="!online || !!move.title"
-            @click="choose"
-          >
-            <template v-if="move.title"><LoaderCircle class="spin" />正在上传</template>
-            <template v-else><Upload :size="19" />上传文件<small>照片、视频、文档</small></template>
-          </button>
-          <button
+            v-if="!batch"
             class="drop"
             :class="{ over: dragging }"
             :disabled="!!move.title || (!desktop && !online)"
@@ -740,7 +813,7 @@ onMounted(async () => {
           >
             <img src="/upload.svg" alt="" />
             <span
-              ><strong>拖入文件，或<em>点击选择</em></strong
+              ><strong>拖入文件或文件夹，或<em>点击选择</em></strong
               ><small>添加到{{ dir ? '当前目录' : '共享文件夹' }}，其他设备即可下载</small></span
             >
           </button>
@@ -750,7 +823,11 @@ onMounted(async () => {
             </div>
             <progress :value="move.done" :max="move.total || 1"></progress>
           </div>
-          <button v-if="notice" class="notice" @click="notice = ''">{{ notice }} <X /></button>
+          <div v-if="notice" class="notice row" role="alert">
+            <span :title="notice">{{ notice }}</span>
+            <button :disabled="!!move.title || (!desktop && !online)" @click="transfer(dir)">重试失败项</button>
+            <button aria-label="清除失败记录" :disabled="!!move.title" @click="dismiss"><X :size="16" /></button>
+          </div>
           <div v-if="!desktop || dir" class="path" :class="{ root: !dir }">
             <button v-if="dir" title="上一级" @click="loadFiles(dir.split('/').slice(0, -1).join('/'))">
               <ArrowUp />上一级
@@ -768,13 +845,14 @@ onMounted(async () => {
           </div>
           <div class="fileList">
             <div v-if="!files.length" class="empty"><Folder />{{ fileError || '此目录还没有文件' }}</div>
-            <div v-for="f in files" :key="f.name" class="item">
+            <div v-for="f in files" :key="f.name" class="item" :class="{ chosen: selectedNames.has(f.name) }">
               <button class="file" :title="f.name" @click="openEntry(f)">
                 <span class="tile" :class="{ folder: f.dir, pdf: /\.pdf$/i.test(f.name) }">
                   <Folder v-if="f.dir" />
                   <template v-else-if="isPhoto(f)"
                     ><Image /><img
-                      :src="href(f, true)"
+                      :key="href(f, 'thumb')"
+                      :src="href(f, 'thumb')"
                       loading="lazy"
                       alt=""
                       @error="($event.target as HTMLImageElement).hidden = true"
@@ -789,6 +867,9 @@ onMounted(async () => {
                 >
               </button>
               <button v-if="f.dir" aria-label="进入文件夹" @click="openEntry(f)"><ChevronRight /></button>
+              <label v-else-if="batch" class="checkFile">
+                <input v-model="checked" type="checkbox" :value="f.name" :aria-label="'选择 ' + f.name" />
+              </label>
               <button
                 v-else-if="desktop"
                 title="在资源管理器中显示"
@@ -855,8 +936,8 @@ onMounted(async () => {
             />
             <div class="between">
               <small><CornerDownLeft :size="13" /> Ctrl + Enter</small
-              ><button class="primary" :disabled="!text.trim() || !chatReady" @click="send">
-                发送 <Send :size="16" />
+              ><button class="primary" :disabled="sending || !text.trim() || !chatReady" @click="send">
+                发送 <LoaderCircle v-if="sending" class="spin" :size="16" /><Send v-else :size="16" />
               </button>
             </div>
           </div>

@@ -39,25 +39,35 @@ const (
 )
 
 type Config struct {
-	Folder  string `json:"folder"`
-	PINMode string `json:"pinMode"`
-	Dark    bool   `json:"dark"`
+	Folder    string `json:"folder"`
+	PINMode   string `json:"pinMode"`
+	Dark      bool   `json:"dark"`
+	Temporary bool   `json:"temporary"`
+	Minutes   int    `json:"minutes"`
 }
 type LocalState struct {
 	Snapshot
-	Config Config `json:"config"`
-	URL    string `json:"url"`
-	Code   string `json:"code"`
-	QR     string `json:"qr"`
+	Config  Config `json:"config"`
+	URL     string `json:"url"`
+	Code    string `json:"code"`
+	QR      string `json:"qr"`
+	Expires int64  `json:"expires"`
 }
 type Desktop struct {
-	ctx     context.Context
-	mu      sync.Mutex
-	host    string
-	cfg     Config
-	cfgFile string
-	active  *share
-	qr      string
+	ctx           context.Context
+	mu            sync.Mutex
+	host          string
+	cfg           Config
+	cfgFile       string
+	active        *share
+	qr            string
+	expiry        *time.Timer
+	expires       int64
+	stopWatch     func()
+	refresh       *time.Timer
+	receipt       *time.Timer
+	receivedCount int
+	notifications bool
 }
 
 func lanIP() string {
@@ -148,6 +158,9 @@ func (d *Desktop) loadConfig() {
 			default:
 				cfg.PINMode = pinRandom
 			}
+			if cfg.Minutes < 1 || cfg.Minutes > 1440 {
+				cfg.Temporary, cfg.Minutes = false, 0
+			}
 			d.cfg = cfg.Config
 		}
 	}
@@ -161,6 +174,7 @@ func (d *Desktop) State() LocalState {
 		out.URL = "http://" + s.addr + "/"
 		out.Code = s.pin
 		out.QR = d.qr
+		out.Expires = d.expires
 	}
 	return out
 }
@@ -183,8 +197,15 @@ func (d *Desktop) Configure(cfg Config) error {
 		return errors.New("无法打开此共享文件夹")
 	}
 	f.Close()
-	cfg.Dark = d.cfg.Dark
-	return d.saveConfig(cfg)
+	cfg.Dark, cfg.Temporary, cfg.Minutes = d.cfg.Dark, d.cfg.Temporary, d.cfg.Minutes
+	changed := d.cfg.Folder != cfg.Folder
+	if err := d.saveConfig(cfg); err != nil {
+		return err
+	}
+	if changed && d.ctx != nil {
+		d.watchFolder()
+	}
+	return nil
 }
 
 func (d *Desktop) saveConfig(cfg Config) error {
@@ -212,7 +233,7 @@ func (d *Desktop) SetDark(dark bool) error {
 	}
 	d.mu.Unlock()
 	if s != nil {
-		s.changed()
+		s.broadcast("state", "all")
 	}
 	return nil
 }
@@ -241,17 +262,21 @@ func (d *Desktop) Start() error {
 	s := newShare(cfg, d.host, addr, func() { wr.EventsEmit(d.ctx, "sync") }, func(msg string) {
 		_ = wr.ClipboardSetText(d.ctx, msg)
 	})
+	s.fileUpdate = d.queueFiles
+	s.uploaded = d.receivedFile
 	s.http = &http.Server{Handler: s.handler(assets), ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32768}
 	code, _ := qrcode.New("http://"+addr+"/", qrcode.Medium)
 	code.DisableBorder = true
 	png, _ := code.PNG(-10)
 	d.qr = "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
 	d.active = s
+	d.resetExpiry()
 	go func() {
 		if err := s.http.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			d.mu.Lock()
 			if d.active == s {
 				d.active = nil
+				d.resetExpiry()
 			}
 			d.mu.Unlock()
 			s.close()
@@ -264,20 +289,21 @@ func (d *Desktop) Stop() {
 	d.mu.Lock()
 	s := d.active
 	d.active = nil
+	d.resetExpiry()
 	d.mu.Unlock()
 	if s != nil {
 		s.close()
 	}
 }
 func (d *Desktop) folder() string { d.mu.Lock(); defer d.mu.Unlock(); return d.cfg.Folder }
-func (d *Desktop) Send(to, text string) error {
+func (d *Desktop) Send(to, text, id string) error {
 	d.mu.Lock()
 	s := d.active
 	d.mu.Unlock()
 	if s == nil {
 		return errors.New("请先开启共享")
 	}
-	return s.send(Device{"host", s.host}, to, text)
+	return s.send(Device{"host", s.host}, to, text, id)
 }
 func (d *Desktop) Files(rel string) ([]Entry, error) { return listing(d.folder(), rel) }
 func (d *Desktop) PickFolder() (string, error) {
@@ -308,6 +334,21 @@ func (d *Desktop) Import(rel, source string) (string, error) {
 	if !filepath.IsAbs(source) {
 		return "", errors.New("请选择本机文件")
 	}
+	name := filepath.Base(source)
+	info, err := os.Lstat(source)
+	if err != nil || !validName(name) || info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("无法打开文件或目录")
+	}
+	if info.IsDir() {
+		if rel != "" {
+			rel += "/"
+		}
+		if err := createFolder(base, rel+name); err != nil {
+			return "", err
+		}
+		d.queueFiles()
+		return name, nil
+	}
 	f, err := os.Open(source)
 	if err != nil {
 		return "", errors.New("无法打开文件")
@@ -315,22 +356,21 @@ func (d *Desktop) Import(rel, source string) (string, error) {
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
-		return "", errors.New("请拖入文件，不支持直接拖入目录")
+		return "", errors.New("不支持此文件类型")
 	}
-	name := filepath.Base(source)
 	if strings.EqualFold(filepath.Clean(source), filepath.Join(base, filepath.FromSlash(rel), name)) {
 		return name, nil
+	}
+	if rel != "" {
+		if err := createFolder(base, rel); err != nil {
+			return "", err
+		}
 	}
 	stored, err := save(d.ctx, base, rel, name, f, st.Size(), localTimes(st), func(done int64) {
 		wr.EventsEmit(d.ctx, "progress", done, st.Size())
 	})
 	if err == nil {
-		d.mu.Lock()
-		s := d.active
-		d.mu.Unlock()
-		if s != nil && s.base == base {
-			s.changed()
-		}
+		d.queueFiles()
 	}
 	return stored, err
 }
@@ -342,12 +382,16 @@ func appOptions(d *Desktop) *options.App {
 		Bind:             []interface{}{d},
 		OnStartup: func(ctx context.Context) {
 			d.ctx = ctx
-			go tray.run(ctx)
+			d.mu.Lock()
+			d.watchFolder()
+			d.mu.Unlock()
+			go tray.run(ctx, d)
 		},
 		OnBeforeClose: tray.hideOnClose,
 		OnShutdown: func(ctx context.Context) {
 			tray.stop()
 			d.Stop()
+			d.stopEvents()
 		},
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "local.AirToss",
@@ -359,7 +403,7 @@ func appOptions(d *Desktop) *options.App {
 		},
 		DragAndDrop: &options.DragAndDrop{EnableFileDrop: true},
 		AssetServer: &assetserver.Options{Assets: assets, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == "GET" && r.URL.Path == "/api/file" && r.URL.Query().Get("preview") == "1" {
+			if r.Method == "GET" && r.URL.Path == "/api/file" && (r.URL.Query().Get("preview") == "1" || r.URL.Query().Get("thumb") == "1") {
 				serveFile(d.folder(), w, r)
 				return
 			}

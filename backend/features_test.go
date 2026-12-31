@@ -1,0 +1,219 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestFolderUploadRetryAndArchive(t *testing.T) {
+	base := t.TempDir()
+	s := newShare(Config{Folder: base, PINMode: pinNone}, "PC", "test", func() {}, func(string) {})
+	s.sessions["one"] = Device{"one", "phone"}
+	s.sessions["two"] = Device{"two", "PC"}
+	var receipts []string
+	s.uploaded = func(name string) { receipts = append(receipts, name) }
+	handler := s.handler(assets)
+	call := func(owner, method, path, id, body string, want int) []byte {
+		t.Helper()
+		req := httptest.NewRequest(method, "http://test/api/"+path, strings.NewReader(body))
+		req.AddCookie(&http.Cookie{Name: "airtoss", Value: owner})
+		req.Header.Set("X-AirToss", "1")
+		req.Header.Set("X-AirToss-Transfer", id)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	call("one", "POST", "folder?dir=photos/empty", "", "", 204)
+	if !isDirectory(filepath.Join(base, "photos", "empty")) {
+		t.Fatal("empty folder missing")
+	}
+	for range 2 {
+		call("one", "POST", "upload?sub=photos/day1&name=春.txt", "abc", "first", 200)
+	}
+	call("one", "POST", "upload?sub=photos/day1&name=B.txt", "def", "second", 200)
+	files, err := listing(base, "photos/day1")
+	if err != nil || len(files) != 2 || len(receipts) != 2 {
+		t.Fatalf("unexpected files or duplicate receipt: %v %v %v", files, receipts, err)
+	}
+	call("one", "POST", "folder?dir=photos/../other", "", "", 400)
+	call("one", "POST", "archive", "", `{"names":["photos"]}`, 400)
+	call("one", "POST", "archive", "", `{"dir":"photos/day1","names":["B.txt","B.txt"]}`, 400)
+	body := `{"dir":"photos/day1","names":["春.txt","B.txt"]}`
+	call("", "POST", "archive", "", body, 401)
+	var id string
+	if json.Unmarshal(call("one", "POST", "archive", "", body, 200), &id) != nil || id == "" {
+		t.Fatal("missing archive ticket")
+	}
+	url := "archive?id=" + id
+	call("two", "GET", url, "", "", 404)
+	data := call("one", "GET", url, "", "", 200)
+	call("one", "GET", url, "", "", 404)
+	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil || len(z.File) != 2 {
+		t.Fatalf("bad archive: %v", err)
+	}
+	for name, want := range map[string]string{"春.txt": "first", "B.txt": "second"} {
+		f, err := z.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(f)
+		f.Close()
+		if err != nil || string(got) != want {
+			t.Fatalf("wrong ZIP content for %s: %v", name, err)
+		}
+	}
+}
+
+func TestThumbnailAndOriginal(t *testing.T) {
+	base := t.TempDir()
+	var imageData bytes.Buffer
+	if err := png.Encode(&imageData, image.NewRGBA(image.Rect(0, 0, 900, 450))); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(base, "large.png")
+	if err := os.WriteFile(path, imageData.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	get := func(query string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		serveFile(base, w, httptest.NewRequest("GET", "/api/file?name=large.png&"+query, nil))
+		return w
+	}
+	cfg, err := jpeg.DecodeConfig(get("thumb=1").Body)
+	if err != nil || cfg.Height != 128 || cfg.Width != 128 {
+		t.Fatalf("thumbnail: %+v %v", cfg, err)
+	}
+	if !bytes.Equal(get("preview=1").Body.Bytes(), imageData.Bytes()) {
+		t.Fatal("preview is not the original")
+	}
+	if err := os.WriteFile(path, []byte("invalid image"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if get("thumb=1").Code != 404 {
+		t.Fatal("stale thumbnail returned")
+	}
+}
+
+func TestMessageRetries(t *testing.T) {
+	var copies atomic.Int32
+	s := newShare(Config{PINMode: pinNone}, "PC", "", func() {}, func(string) { copies.Add(1) })
+	send := func(from, id string) {
+		if err := s.send(Device{from, from}, "host", "same text", id); err != nil {
+			t.Error(err)
+		}
+	}
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() { send("phone", "one") })
+	}
+	wg.Wait()
+	send("phone", "two")
+	send("tablet", "one")
+	if len(s.snapshot("host").Messages) != 3 || copies.Load() != 3 {
+		t.Fatal("must deduplicate only the same sender and request")
+	}
+}
+
+func TestTemporaryShare(t *testing.T) {
+	cfg := Config{Folder: t.TempDir(), PINMode: pinNone}
+	s := newShare(cfg, "PC", "", func() {}, func(string) {})
+	d := &Desktop{cfg: cfg, cfgFile: filepath.Join(t.TempDir(), "settings.json"), active: s}
+	if d.SetTemporary(true, 0) == nil || d.SetTemporary(true, 1441) == nil {
+		t.Fatal("invalid duration accepted")
+	}
+	if err := d.SetTemporary(true, 5); err != nil {
+		t.Fatal(err)
+	}
+	reopened := Desktop{cfgFile: d.cfgFile}
+	reopened.loadConfig()
+	if !reopened.cfg.Temporary || reopened.cfg.Minutes != 5 || d.State().Expires <= time.Now().UnixMilli() {
+		t.Fatal("timer preferences not persisted or timer not scheduled")
+	}
+	if err := d.SetTemporary(false, 5); err != nil || d.State().Expires != 0 || d.active != s {
+		t.Fatal("disabling the timer should keep sharing", err)
+	}
+	d.mu.Lock()
+	d.armExpiry(time.Millisecond)
+	d.resetExpiry()
+	d.armExpiry(40 * time.Millisecond)
+	d.mu.Unlock()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		s.mu.Lock()
+		closed := s.closed
+		s.mu.Unlock()
+		if closed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timer failed to stop sharing")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if d.active != nil || d.State().Expires != 0 || !isDirectory(cfg.Folder) {
+		t.Fatal("expired share still active or folder removed")
+	}
+}
+
+func TestWatchAndPlanFolder(t *testing.T) {
+	base := t.TempDir()
+	source := filepath.Join(t.TempDir(), "资料")
+	folder := filepath.Join(source, "子目录")
+	if err := os.MkdirAll(filepath.Join(folder, "空目录"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan bool, 1)
+	stop, err := watchChanges(source, func() {
+		select {
+		case events <- true:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if err := os.WriteFile(filepath.Join(folder, "a.txt"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-events:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no recursive directory event")
+	}
+	d := Desktop{cfg: Config{Folder: base}, ctx: t.Context()}
+	jobs := d.PlanImport("接收", []string{source})
+	if len(jobs) != 2 {
+		t.Fatal(jobs)
+	}
+	for _, job := range jobs {
+		if _, err := d.Import(job.Dir, job.Source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := d.Files("接收/资料/子目录")
+	if err != nil || len(items) != 2 || !isDirectory(filepath.Join(base, "接收/资料/子目录/空目录")) {
+		t.Fatal("directory structure lost", err)
+	}
+	if job := d.PlanImport("接收", []string{base}); len(job) != 1 || job[0].Error == "" {
+		t.Fatal("recursive import accepted")
+	}
+}

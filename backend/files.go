@@ -40,6 +40,17 @@ func validName(n string) bool {
 // Resolve only existing directories under the selected share. Never join user
 // input to the absolute host path when opening files for the browser.
 func directory(base, rel string) (*os.Root, error) {
+	return openDirectory(base, rel, false)
+}
+
+func openDirectory(base, rel string, create bool) (*os.Root, error) {
+	if rel != "" {
+		for _, name := range strings.Split(rel, "/") {
+			if !validName(name) {
+				return nil, fs.ErrInvalid
+			}
+		}
+	}
 	root, err := os.OpenRoot(base)
 	if err != nil {
 		return nil, err
@@ -48,11 +59,12 @@ func directory(base, rel string) (*os.Root, error) {
 		return root, nil
 	}
 	for _, name := range strings.Split(rel, "/") {
-		if !validName(name) {
-			root.Close()
-			return nil, fs.ErrInvalid
-		}
 		st, err := root.Lstat(name)
+		if create && errors.Is(err, fs.ErrNotExist) {
+			if err = root.Mkdir(name, 0700); err == nil || errors.Is(err, fs.ErrExist) {
+				st, err = root.Lstat(name)
+			}
+		}
 		if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
 			root.Close()
 			return nil, fs.ErrNotExist
@@ -121,6 +133,12 @@ func serveFile(base string, w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	ext := strings.ToLower(path.Ext(name))
 	kind := images[ext]
+	if q.Get("thumb") == "1" {
+		if kind == "" || !thumbnail(w, r, f, st) {
+			http.NotFound(w, r)
+		}
+		return
+	}
 	// iOS can request HEIF originals without advertising them to all browsers.
 	if ext == ".heic" || ext == ".heif" {
 		kind = "image/" + ext[1:]

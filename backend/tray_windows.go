@@ -8,6 +8,7 @@ import (
 
 	"github.com/energye/systray"
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
+	"golang.org/x/sys/windows"
 )
 
 //go:embed resources/airtoss.ico
@@ -17,10 +18,19 @@ type systemTray struct {
 	ready atomic.Bool
 }
 
-func (t *systemTray) run(ctx context.Context) {
+func (t *systemTray) run(ctx context.Context, d *Desktop) {
 	// The tray's hidden Win32 window and message loop must share an OS thread.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	if windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED) == nil {
+		defer windows.CoUninitialize()
+		if wr.InitializeNotifications(ctx) == nil {
+			defer wr.CleanupNotifications(ctx)
+			d.mu.Lock()
+			d.notifications = true
+			d.mu.Unlock()
+		}
+	}
 	systray.SetOnClick(func(systray.IMenu) { wr.WindowShow(ctx) })
 	systray.Run(func() {
 		systray.SetIcon(trayIcon)

@@ -186,15 +186,18 @@ func TestTransferAndMessages(t *testing.T) {
 	}
 	defer conn.Close()
 	conn.SetReadDeadline(time.Now().Add(4 * time.Second))
-	if _, _, err := conn.ReadMessage(); err != nil {
-		t.Fatal(err)
+	expectEvent := func(want string) {
+		t.Helper()
+		_, event, err := conn.ReadMessage()
+		if err != nil || string(event) != want {
+			t.Fatalf("expected %q event, got %q: %v", want, event, err)
+		}
 	}
+	expectEvent("state")
 	q := "?name=" + url.QueryEscape("照片 & 01.jpg")
 	data := strings.Repeat("一二三", 100000)
 	call("POST", "upload"+q, data, 200)
-	if _, _, err := conn.ReadMessage(); err != nil {
-		t.Fatal(err)
-	}
+	expectEvent("files")
 	if !bytes.Equal(call("GET", "file"+q, "", 200), []byte(data)) {
 		t.Fatal("download differs")
 	}
@@ -209,9 +212,7 @@ func TestTransferAndMessages(t *testing.T) {
 	if err := d.SetDark(true); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := conn.ReadMessage(); err != nil {
-		t.Fatal("theme update did not reach the connected client:", err)
-	}
+	expectEvent("state")
 	if !bytes.Contains(call("GET", "state", "", 200), []byte(`"dark":true`)) {
 		t.Fatal("connected client did not receive dark theme")
 	}
@@ -229,15 +230,20 @@ func TestTransferAndMessages(t *testing.T) {
 	if err != nil || !bytes.Contains(index, []byte(`data-theme="dark"`)) || !bytes.Contains(index, []byte(`content="#000000"`)) {
 		t.Fatal("new visitor did not receive dark theme before PIN login")
 	}
-	call("POST", "message", `{"text":"第一行\n第二行"}`, 204)
+	call("POST", "message", `{"text":"第一行\n第二行","id":"send-1"}`, 204)
 	if <-received != "第一行\n第二行" {
 		t.Fatal("newline lost")
+	}
+	expectEvent("state")
+	call("POST", "message", `{"text":"第一行\n第二行","id":"send-1"}`, 204)
+	if len(received) != 0 || len(s.snapshot("host").Messages) != 1 {
+		t.Fatal("retry duplicated a message or clipboard write")
 	}
 	devices := s.snapshot("host").Devices
 	if len(devices) != 1 {
 		t.Fatal(devices)
 	}
-	if err := s.send(Device{"host", "电脑"}, devices[0].ID, "已收到"); err != nil {
+	if err := s.send(Device{"host", "电脑"}, devices[0].ID, "已收到", "reply"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(call("GET", "state", "", 200)), "已收到") {

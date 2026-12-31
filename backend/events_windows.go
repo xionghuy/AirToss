@@ -1,0 +1,178 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	wr "github.com/wailsapp/wails/v2/pkg/runtime"
+	"golang.org/x/sys/windows"
+)
+
+// The stop event interrupts the blocking Win32 wait even on an idle directory.
+func watchChanges(folder string, changed func()) (func(), error) {
+	const flags = windows.FILE_NOTIFY_CHANGE_FILE_NAME | windows.FILE_NOTIFY_CHANGE_DIR_NAME |
+		windows.FILE_NOTIFY_CHANGE_SIZE | windows.FILE_NOTIFY_CHANGE_LAST_WRITE
+	h, err := windows.FindFirstChangeNotification(folder, true, flags)
+	if err != nil {
+		return nil, err
+	}
+	stop, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		windows.FindCloseChangeNotification(h)
+		return nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer windows.FindCloseChangeNotification(h)
+		for {
+			event, err := windows.WaitForMultipleObjects([]windows.Handle{stop, h}, false, windows.INFINITE)
+			if err != nil || event != windows.WAIT_OBJECT_0+1 {
+				return
+			}
+			if windows.FindNextChangeNotification(h) != nil {
+				return
+			}
+			changed()
+		}
+	}()
+	// Never close a handle while a wait on it is still pending.
+	return sync.OnceFunc(func() {
+		windows.SetEvent(stop)
+		go func() {
+			<-done
+			windows.CloseHandle(stop)
+		}()
+	}), nil
+}
+
+// Called with d.mu held. Keep an explicit transfer signal as a fallback on
+// volumes which do not implement Windows directory change notifications.
+func (d *Desktop) watchFolder() {
+	if d.stopWatch != nil {
+		d.stopWatch()
+	}
+	d.stopWatch, _ = watchChanges(d.cfg.Folder, d.queueFiles)
+	if d.stopWatch == nil {
+		d.stopWatch = func() {}
+	}
+}
+
+func (d *Desktop) queueFiles() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.stopWatch == nil || d.refresh != nil {
+		return
+	}
+	d.refresh = time.AfterFunc(300*time.Millisecond, func() {
+		d.mu.Lock()
+		d.refresh = nil
+		s, enabled := d.active, d.stopWatch != nil
+		d.mu.Unlock()
+		if enabled {
+			wr.EventsEmit(d.ctx, "files")
+			if s != nil {
+				s.broadcast("files", "all")
+			}
+		}
+	})
+}
+
+func (d *Desktop) receivedFile(name string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.stopWatch == nil {
+		return
+	}
+	d.receivedCount++
+	if d.receipt != nil {
+		d.receipt.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(1100*time.Millisecond, func() {
+		d.mu.Lock()
+		if d.receipt != timer {
+			d.mu.Unlock()
+			return
+		}
+		count, notifications := d.receivedCount, d.notifications
+		d.receivedCount, d.receipt = 0, nil
+		d.mu.Unlock()
+		body := "已收到 " + name
+		if count > 1 {
+			body = fmt.Sprintf("已收到 %d 个文件", count)
+		}
+		wr.EventsEmit(d.ctx, "received", body)
+		if notifications {
+			_ = wr.SendNotification(d.ctx, wr.NotificationOptions{Title: "AirToss · 传输完成", Body: body})
+		}
+	})
+	d.receipt = timer
+}
+
+func (d *Desktop) stopEvents() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.stopWatch != nil {
+		d.stopWatch()
+		d.stopWatch = nil
+	}
+	if d.refresh != nil {
+		d.refresh.Stop()
+	}
+	if d.receipt != nil {
+		d.receipt.Stop()
+		d.receipt = nil
+	}
+}
+
+func (d *Desktop) SetTemporary(enabled bool, minutes int) error {
+	if minutes < 1 || minutes > 1440 {
+		return errors.New("请输入 1 至 1440 之间的整数分钟数")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cfg := d.cfg
+	cfg.Temporary, cfg.Minutes = enabled, minutes
+	if err := d.saveConfig(cfg); err != nil {
+		return err
+	}
+	d.resetExpiry()
+	return nil
+}
+
+// Called with d.mu held. A stopped timer might already be waiting for the
+// mutex, so a callback can only stop the share and timer it belongs to.
+func (d *Desktop) resetExpiry() {
+	if d.expiry != nil {
+		d.expiry.Stop()
+		d.expiry = nil
+	}
+	d.expires = 0
+	if d.active == nil || !d.cfg.Temporary {
+		return
+	}
+	d.armExpiry(time.Duration(d.cfg.Minutes) * time.Minute)
+}
+
+func (d *Desktop) armExpiry(duration time.Duration) {
+	s := d.active
+	d.expires = time.Now().Add(duration).UnixMilli()
+	var timer *time.Timer
+	timer = time.AfterFunc(duration, func() {
+		d.mu.Lock()
+		if d.active != s || d.expiry != timer {
+			d.mu.Unlock()
+			return
+		}
+		d.active, d.expiry, d.expires = nil, nil, 0
+		d.mu.Unlock()
+		s.close()
+		if d.ctx != nil {
+			wr.EventsEmit(d.ctx, "expired")
+		}
+	})
+	d.expiry = timer
+}

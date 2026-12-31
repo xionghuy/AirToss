@@ -12,9 +12,17 @@ try {
     if ($LASTEXITCODE) { throw 'Windows resources failed' }
     go -C backend test ./...
     if ($LASTEXITCODE) { throw 'Tests failed' }
-    go -C backend build -tags 'desktop,production' -trimpath -ldflags '-s -w -H windowsgui' -o ../build/bin/AirToss.exe .
+    $output = Join-Path $PSScriptRoot 'build\bin\AirToss.exe'
+    $running = @(Get-Process -Name 'AirToss*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path)
+    if ($running -contains $output) {
+        $version = (Get-Content -Raw -LiteralPath 'frontend/package.json' | ConvertFrom-Json).version
+        $output = Join-Path $PSScriptRoot "build\bin\AirToss-$version.exe"
+        if ($running -contains $output) { throw 'Both output files are running. Exit AirToss from the tray before rebuilding.' }
+        Write-Host 'AirToss.exe is running. Building a separate versioned executable.'
+    }
+    go -C backend build -tags 'desktop,production' -trimpath -ldflags '-s -w -H windowsgui' -o $output .
     if ($LASTEXITCODE) { throw 'AirToss build failed' }
-    Get-Item -LiteralPath 'build/bin/AirToss.exe' | Select-Object FullName,Length
+    Get-Item -LiteralPath $output | Select-Object FullName,Length
 } finally {
     Pop-Location
 }
