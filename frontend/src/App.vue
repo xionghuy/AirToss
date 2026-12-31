@@ -9,8 +9,6 @@ import {
   ChevronRight,
   Moon,
   Sun,
-  Shuffle,
-  LockKeyholeOpen,
   Tablet,
   Users,
   Minus,
@@ -25,7 +23,6 @@ import {
   Image,
   Upload,
   ArrowUp,
-  ArrowUpDown,
   Download,
   ListChecks,
   Folder,
@@ -172,13 +169,13 @@ const recipients = computed(() => [
   })),
 ])
 const pinModes = [
-  { id: 'random', name: '随机生成', hint: '每次开启共享时更新', caption: '随机 PIN 码', icon: Shuffle },
-  { id: 'fixed', name: '固定密码', hint: '始终为 0000', caption: '固定 PIN 码', icon: LockKeyhole },
-  { id: 'none', name: '无需 PIN 码', icon: LockKeyholeOpen },
+  { id: 'random', name: '随机生成', hint: '每次开启共享时更新', caption: '随机 PIN 码' },
+  { id: 'fixed', name: '固定密码', hint: '始终为 0000', caption: '固定 PIN 码' },
+  { id: 'none', name: '无需 PIN 码' },
 ] as const
 const accessModes = [
-  { id: 'write', name: '读写', hint: '允许上传和下载', icon: ArrowUpDown },
-  { id: 'read', name: '只读', hint: '仅可浏览和下载', icon: Download },
+  { id: 'write', name: '可读写', hint: '允许上传和下载' },
+  { id: 'read', name: '仅只读', hint: '仅可浏览和下载' },
 ] as const
 const current = computed(() => dir.value.split('/').pop() || '共享文件')
 let timer: number,
@@ -829,7 +826,7 @@ onMounted(async () => {
             :disabled="busy"
             @update:model-value="choosePIN"
           />
-          <div v-else-if="state.code" class="pin"><LockKeyhole :size="13" />PIN <strong>{{ state.code }}</strong></div>
+          <div v-else-if="state.code" class="pin">PIN <strong>{{ state.code }}</strong></div>
         </div>
       </section>
       <template v-else>
@@ -1076,7 +1073,7 @@ onMounted(async () => {
       <button aria-label="关闭预览"><X /></button>
       <div v-if="preview === endpoint?.qr" class="zoomCode">
         <img :src="preview" alt="扫码访问共享目录" />
-        <div v-if="state.code" class="pin"><LockKeyhole :size="20" />PIN <strong>{{ state.code }}</strong></div>
+        <div v-if="state.code" class="pin">PIN <strong>{{ state.code }}</strong></div>
       </div>
       <img v-else :src="preview" alt="预览" />
     </div>

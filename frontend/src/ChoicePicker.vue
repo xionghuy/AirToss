@@ -5,7 +5,7 @@ import { Check, ChevronDown } from 'lucide-vue-next'
 const props = defineProps<{
   label: string
   menuId: string
-  options: readonly { id: T; name: string; icon: Component; hint?: string; caption?: string }[]
+  options: readonly { id: T; name: string; icon?: Component; hint?: string; caption?: string }[]
   disabled?: boolean
   placeholder?: string
 }>()
@@ -65,9 +65,9 @@ function navigate(e: KeyboardEvent) {
       @blur="open = false"
       @keydown="navigate"
     >
-      <component :is="selected.icon" :size="16" />
+      <component v-if="selected.icon" :is="selected.icon" :size="16" />
       <span class="clip">{{ placeholder || selected.caption || selected.name }}</span>
-      <ChevronDown v-if="!disabled" class="arrow" :size="14" />
+      <ChevronDown v-if="selected.icon && !disabled" class="arrow" :size="14" />
     </button>
     <div v-show="open" :id="menuId" ref="menu" role="listbox" :aria-label="label" @mousedown.prevent>
       <div
@@ -80,11 +80,11 @@ function navigate(e: KeyboardEvent) {
         @mousemove="active = item.id"
         @click="choose(item.id)"
       >
-        <component :is="item.icon" :size="17" />
+        <component v-if="item.icon" :is="item.icon" :size="17" />
         <span class="clip"
           >{{ item.name }}<small v-if="item.hint">{{ item.hint }}</small></span
         >
-        <Check v-if="target === item.id" :size="16" />
+        <Check v-if="item.icon && target === item.id" :size="16" />
       </div>
     </div>
   </div>
@@ -116,9 +116,6 @@ function navigate(e: KeyboardEvent) {
   color: var(--blue);
 }
 :is(.shareDuration, .accessMode) button {
-  display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) 12px;
-  gap: 0;
   width: 100%;
   height: 36px;
   padding: 0 4px;
@@ -127,9 +124,6 @@ function navigate(e: KeyboardEvent) {
   color: #295ba7;
   box-shadow: 0 3px 12px #4677b410;
 }
-:is(.shareDuration, .accessMode) button svg {
-  width: 100%;
-}
 :is(.shareDuration, .accessMode) button:not(:disabled):hover,
 :is(.shareDuration, .accessMode) button[aria-expanded='true'] {
   background: white;
@@ -137,7 +131,6 @@ function navigate(e: KeyboardEvent) {
 }
 .pinMode button {
   width: 100%;
-  gap: 4px;
   padding: 0 5px;
   font-size: 13px;
   color: #295ba7;
@@ -145,24 +138,24 @@ function navigate(e: KeyboardEvent) {
   border-top: 1px solid #e3edfc;
   border-radius: 0 0 16px 16px;
 }
+:is(.pinMode, .accessMode) [role='listbox'] {
+  width: 158px;
+}
 :is(.pinMode, .accessMode) [role='option'] {
   height: 51px;
 }
 :is(.pinMode, .accessMode) small {
   font-size: 12px;
 }
-.accessMode [role='listbox'] {
+:is(.accessMode, .shareDuration) [role='listbox'] {
   left: 0;
   right: auto;
-  width: 184px;
 }
 .shareDuration {
   font-variant-numeric: tabular-nums;
 }
 .shareDuration [role='listbox'] {
-  left: 0;
-  right: auto;
-  width: 158px;
+  width: 118px;
 }
 .networkPicker button {
   height: 24px;
