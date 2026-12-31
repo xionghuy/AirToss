@@ -113,6 +113,7 @@
 [data-theme='dark'] .picker button[role='combobox']:is(:not(:disabled):hover, [aria-expanded='true']) {
   background: #203a62;
 }
+[data-theme='dark'] .qrMenu,
 [data-theme='dark'] .picker [role='listbox'] {
   background: #121b29;
   border-color: #31425b;

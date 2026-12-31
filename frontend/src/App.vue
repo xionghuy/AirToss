@@ -135,6 +135,42 @@ const pendingFolder = ref(''),
   dragging = ref(false)
 const preview = ref(''),
   fileInput = ref<HTMLInputElement>()
+const qrImage = ref<HTMLImageElement>()
+const qrAction = ref<HTMLButtonElement>()
+const qrMenu = ref<{ x: number; y: number }>()
+watch(preview, () => { qrMenu.value = undefined })
+function openQrMenu(event: MouseEvent) {
+  qrMenu.value = { x: event.clientX, y: event.clientY }
+  nextTick(() => qrAction.value?.focus({ preventScroll: true }))
+}
+function dismissPreview() {
+  if (qrMenu.value) qrMenu.value = undefined
+  else preview.value = ''
+}
+async function copyQr() {
+  qrMenu.value = undefined
+  const image = qrImage.value
+  if (!image || preview.value !== endpoint.value?.qr) return
+  try {
+    if (!image.naturalWidth) throw Error()
+    // accessPoint renders 10 pixels per module without a border. Restore the
+    // four-module quiet zone for scanning on arbitrary backgrounds.
+    const margin = 40
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = image.naturalWidth + 2 * margin
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(image, margin, margin)
+    const png = new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(blob => blob ? resolve(blob) : reject(Error()), 'image/png')
+    })
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+    tell('二维码已复制')
+  } catch {
+    tell('二维码复制失败，请重试')
+  }
+}
 watch(canAdd, allowed => {
   if (!allowed) dragging.value = false
 })
@@ -692,7 +728,7 @@ onMounted(async () => {
       devicesOpen.value = false
       pendingFolder.value = ''
       photo.value = undefined
-      preview.value = ''
+      dismissPreview()
       fallback.value = ''
     }
   })
@@ -1138,13 +1174,24 @@ onMounted(async () => {
       :download-url="href(photo)"
       @close="photo = undefined"
     />
-    <div v-if="preview" class="veil preview" @click="preview = ''">
-      <button aria-label="关闭预览"><X /></button>
+    <div v-if="preview" class="veil preview" @click="dismissPreview" @contextmenu="qrMenu = undefined">
+      <button aria-label="关闭预览" @click.stop="preview = ''"><X /></button>
       <div v-if="preview === endpoint?.qr" class="zoomCode">
-        <img :src="preview" alt="扫码访问共享目录" />
+        <img ref="qrImage" :src="preview" alt="扫码访问共享目录" @contextmenu.prevent.stop="openQrMenu" />
         <div v-if="state.code" class="pin">PIN <strong>{{ state.code }}</strong></div>
       </div>
       <img v-else :src="preview" alt="预览" />
+      <div
+        v-if="qrMenu"
+        class="qrMenu"
+        role="menu"
+        aria-label="二维码"
+        :style="{ '--x': `${qrMenu.x}px`, '--y': `${qrMenu.y}px` }"
+        @click.stop
+        @contextmenu.prevent.stop
+      >
+        <button ref="qrAction" role="menuitem" @click="copyQr"><Copy :size="16" />复制二维码</button>
+      </div>
     </div>
     <div v-if="fallback" class="veil" @click.self="fallback = ''">
       <div class="dialog">
